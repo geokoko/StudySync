@@ -3,6 +3,7 @@ package com.studysync.presentation.ui.components;
 import com.studysync.domain.entity.StudyGoal;
 import com.studysync.domain.entity.Task;
 import com.studysync.domain.service.MissedOccurrence;
+import com.studysync.domain.valueobject.TaskStatus;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
@@ -19,7 +20,9 @@ import java.util.stream.Collectors;
 /**
  * The planner's available work, evaluated against an explicit today. Unlike the
  * calendar, overdue work stays visible on every selected day after its deadline.
- * Carry-forward, reminders and undated tasks are today-only; missed goals can be retried on
+ * In-progress tasks are available on every selected day, including between recurring occurrences
+ * (respecting a recurring task's start date, and its recurrence end date when it has no deadline).
+ * Carry-forward, reminders and the no-deadline reason are today-only; missed goals can be retried
  * today or any later day.
  *
  * <p>A dated attempt marks its own task and its parent as planned (work on a subtask
@@ -49,7 +52,7 @@ import java.util.stream.Collectors;
 final class PlannerAgenda {
 
     enum Kind {
-        OVERDUE, DUE, MISSED, RETRY, RECURRING, OPEN, REMINDER, PLANNED,
+        OVERDUE, DUE, MISSED, RETRY, RECURRING, IN_PROGRESS, OPEN, REMINDER, PLANNED,
         /** An active subtask listed only because its parent is. */
         SUBTASK
     }
@@ -204,6 +207,16 @@ final class PlannerAgenda {
                     relevantDate = date;
                 }
                 reasons.add("scheduled " + date.format(DAY));
+            }
+            boolean withinScheduleOrHasDeadline = !task.isRecurring()
+                    || task.getRecurrenceEndDate() == null
+                    || !date.isAfter(task.getRecurrenceEndDate())
+                    || deadline != null;
+            if (kind == null && started && withinScheduleOrHasDeadline
+                    && task.getStatus() == TaskStatus.IN_PROGRESS) {
+                kind = Kind.IN_PROGRESS;
+                relevantDate = deadline;
+                reasons.add("in progress");
             }
             if (active && !task.isRecurring() && deadline == null && date.equals(today)) {
                 if (kind == null) {

@@ -141,18 +141,20 @@ Syncs the whole H2 file. OAuth client credentials live in
   clears it; leaving `POSTPONED` clears it. On return, the deadline determines
   whether the task is `OPEN` or `DELAYED`.
 - What a calendar day lists is decided by `CalendarAgenda` alone, never by
-  `TaskService.getTasksForDate`: that answers the planner's question, so it
-  repeats a late task on every day and judges past days by today's status. The
-  rules are in `CalendarAgenda`'s class doc. A day cell folds those lines into
-  one per task with a goal count (`CalendarAgenda.byTask`); the day panel still
-  lists every goal.
+  `TaskService.getTasksForDate` (which repeats a late task on every day and
+  judges past days by today's status). The rules are in `CalendarAgenda`'s class
+  doc. A day cell folds those lines into one per task with a goal count
+  (`CalendarAgenda.byTask`); the day panel still lists every goal.
 - Task-list urgency and family ordering are decided by `TaskListAgenda`.
   Its class doc defines family/filter placement and the seven-day window;
   recurring tasks without a deadline stay in No deadline.
-- The planner's "Needs a plan" list is decided by `PlannerAgenda` alone. Active
-  tasks stay available for additional goals after planning; a subtask's goal also
-  marks its parent as planned. Missed goals remain individually retryable only
-  while their task is active, on today or any later day (never a past one). It
+- The planner's "Needs a plan" list is decided by `PlannerAgenda` alone.
+  In-progress tasks appear on every selected date, including between recurring
+  occurrences (respecting a recurring task's start date, and its recurrence end
+  date when it has no deadline). Active tasks stay available for additional goals
+  after planning, and a subtask's goal also marks its parent as planned. Missed
+  goals remain individually retryable while their task is active, on today or any
+  later day. It
   also decides the layout (`PlannerAgenda.Plan`):
   a parent and its listed subtasks form one block headed by the listed parent's
   own plannable row (`Block.header()`, else its title alone), a listed

@@ -4,7 +4,6 @@ import com.studysync.domain.entity.StudyGoal;
 import com.studysync.domain.entity.StudySession;
 import com.studysync.domain.entity.Task;
 import com.studysync.domain.exception.ValidationException;
-import com.studysync.domain.service.CategoryService;
 import com.studysync.domain.service.DateTimeService;
 import com.studysync.domain.service.StudyService;
 import com.studysync.domain.service.TaskService;
@@ -1071,22 +1070,57 @@ class StudyPlannerPanelTest {
     }
 
     @Test
-    void aFutureDayRetryFromTheTaskBrowserPlansThatDay() throws Exception {
+    void anInProgressTaskCanBePlannedWithoutTheTaskBrowser() throws Exception {
         onFx(() -> {
             try (Fixture fixture = new Fixture()) {
-                fixture.missedYesterday();
+                fixture.attempts.clear();
+                fixture.child.setStatus(TaskStatus.IN_PROGRESS);
+                fixture.child.setDeadline(TODAY.plusWeeks(2));
                 LocalDate tomorrow = TODAY.plusDays(1);
-                when(fixture.study.planGoalAttempt(fixture.goal.getId(), tomorrow, null)).thenReturn(true);
                 StudyPlannerPanel panel = fixture.panel();
+
+                assertTrue(labelTexts(planningTile(panel, "Subtask")).contains("in progress"));
+                assertFalse(nodes(panel).stream().filter(TitledPane.class::isInstance)
+                        .map(TitledPane.class::cast).anyMatch(pane -> "Browse tasks".equals(pane.getText())));
                 dayButton(panel, "\u25B6").fire();
 
-                Node browser = nodes(panel).stream().filter(TitledPane.class::isInstance)
-                        .filter(node -> "Browse tasks".equals(((TitledPane) node).getText())).findFirst().orElseThrow();
-                button(browser, "Plan retry " + retryDay(tomorrow)).fire();
+                planningTile(panel, "Subtask").fireEvent(new KeyEvent(KeyEvent.KEY_PRESSED,
+                        "", "", KeyCode.ENTER, false, false, false, false));
+                TextArea description = nodes(fixture.modal).stream().filter(TextArea.class::isInstance)
+                        .map(TextArea.class::cast).findFirst().orElseThrow();
+                description.setText("Continue the chapter");
+                button(fixture.modal, "Add Goal").fire();
 
-                verify(fixture.study).planGoalAttempt(fixture.goal.getId(), tomorrow, null);
-                verify(fixture.study, never()).replanGoalForToday(anyString(), any());
-                assertNull(fixture.modal);
+                verify(fixture.study).addStudyGoal("Continue the chapter", tomorrow, fixture.child.getId(), "");
+            }
+        });
+    }
+
+    @Test
+    void sessionLinkDropdownIncludesTodaysInProgressTasksNotCoveredByAGoal() throws Exception {
+        onFx(() -> {
+            try (Fixture fixture = new Fixture()) {
+                Task inProgress = Fixture.task("ip", "Write thesis", TODAY.plusWeeks(2));
+                inProgress.setStatus(TaskStatus.IN_PROGRESS);
+                Task notStartedYet = Fixture.task("future-recur", "Future course", null);
+                notStartedYet.setStatus(TaskStatus.IN_PROGRESS);
+                notStartedYet.setRecurringPattern("1:2");
+                notStartedYet.setStartDate(TODAY.plusDays(5));
+                when(fixture.tasks.getTasks()).thenReturn(List.of(fixture.parent, fixture.child, inProgress, notStartedYet));
+                StudyPlannerPanel panel = fixture.panel();
+
+                @SuppressWarnings("unchecked")
+                ComboBox<Object> combo = (ComboBox<Object>) nodes(panel.getTop()).stream()
+                        .filter(ComboBox.class::isInstance)
+                        .findFirst().orElseThrow();
+                javafx.event.Event.fireEvent(combo, new javafx.event.Event(ComboBox.ON_SHOWING));
+
+                assertTrue(combo.getItems().contains(fixture.goal));
+                assertTrue(combo.getItems().contains(inProgress));
+                assertFalse(combo.getItems().contains(fixture.child),
+                        "a task with a pending goal today is linked through that goal");
+                assertFalse(combo.getItems().contains(notStartedYet),
+                        "a recurring task before its start date stays out of today's plan");
             }
         });
     }
@@ -1395,7 +1429,6 @@ class StudyPlannerPanelTest {
             session.startSession();
             when(dates.getCurrentDate()).thenReturn(TODAY);
             when(tasks.getTasks()).thenReturn(List.of(parent, child));
-            when(tasks.getTasksForDate(any())).thenReturn(List.of(child));
             when(study.getAllGoalsForDate(TODAY)).thenAnswer(invocation -> List.copyOf(attempts));
             when(study.startStudySession(goal.getId(), child.getId())).thenReturn(session);
             goalQueries.when(() -> StudyGoal.parseCriteria(any())).thenCallRealMethod();
@@ -1404,7 +1437,7 @@ class StudyPlannerPanelTest {
         }
 
         StudyPlannerPanel panel() {
-            panel = new StudyPlannerPanel(study, dates, tasks, mock(CategoryService.class),
+            panel = new StudyPlannerPanel(study, dates, tasks,
                     content -> modal = content, () -> modal = null);
             return panel;
         }

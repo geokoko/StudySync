@@ -96,7 +96,7 @@ public class StudySyncUI {
         Tab plannerTab = new Tab("Study Planner");
         plannerTab.setGraphic(TaskStyleUtils.iconLabel("\u270E", 14));
         panels.put(plannerTab, new StudyPlannerPanel(this.studyService, this.dateTimeService, this.taskService,
-                this.categoryService, this::showModal, this::closeModal));
+                this::showModal, this::closeModal));
         Tab reflectionTab = new Tab("Reflection Diary");
         reflectionTab.setGraphic(TaskStyleUtils.iconLabel("\u2605", 14));
         panels.put(reflectionTab, new ReflectionDiaryPanel(this.studyService, this.dateTimeService));

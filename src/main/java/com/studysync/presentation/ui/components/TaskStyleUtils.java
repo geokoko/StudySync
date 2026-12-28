@@ -255,19 +255,6 @@ public final class TaskStyleUtils {
     }
 
     /**
-     * Returns {@code true} when the task's deadline equals {@code date}
-     * and the task is still unresolved.  Recurring tasks count too.
-     */
-    public static boolean isDueToday(Task task, LocalDate date) {
-        LocalDate deadline = task.getDeadline();
-        if (deadline == null) return false;
-        TaskStatus s = task.getStatus();
-        boolean unresolved = s == TaskStatus.OPEN || s == TaskStatus.IN_PROGRESS
-                          || s == TaskStatus.POSTPONED || s == TaskStatus.DELAYED;
-        return unresolved && deadline.equals(date);
-    }
-
-    /**
      * Returns the appropriate border colour for a task on a given date,
      * taking overdue state into account.  When overdue, the border is red
      * regardless of status.
@@ -275,35 +262,6 @@ public final class TaskStyleUtils {
     public static String taskBorderColor(Task task, LocalDate date) {
         if (isOverdue(task, date)) return OVERDUE_COLOR;
         return taskBorderColor(task);
-    }
-
-    /**
-     * Creates a small red "Overdue" badge label.
-     * Call font helpers <em>after</em> this method since it uses
-     * {@code setStyle()}.
-     */
-    public static Label createOverdueBadge() {
-        Label badge = new Label("Overdue");
-        badge.setGraphic(iconLabel("\u26A0", 10));
-        badge.setPadding(new Insets(2, 6, 2, 6));
-        badge.setStyle("-fx-background-color: #ffebee; -fx-background-radius: 10;");
-        fontBold(badge, 10);
-        textColor(badge, OVERDUE_COLOR);
-        return badge;
-    }
-
-    /**
-     * Creates a small amber "Due today" badge label.
-     * Call font helpers <em>after</em> this method since it uses
-     * {@code setStyle()}.
-     */
-    public static Label createDueTodayBadge() {
-        Label badge = new Label("Due today");
-        badge.setPadding(new Insets(2, 6, 2, 6));
-        badge.setStyle("-fx-background-color: #fff3e0; -fx-background-radius: 10;");
-        fontBold(badge, 10);
-        textColor(badge, DUE_TODAY_COLOR);
-        return badge;
     }
 
     /** Blue used for reminder accents — informational, not a warning. */

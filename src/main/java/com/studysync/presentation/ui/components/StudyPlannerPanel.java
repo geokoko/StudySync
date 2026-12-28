@@ -5,13 +5,10 @@ import com.studysync.domain.service.StudyService;
 import com.studysync.domain.service.StudySessionEnd;
 import com.studysync.domain.service.DateTimeService;
 import com.studysync.domain.service.TaskService;
-import com.studysync.domain.service.CategoryService;
 import com.studysync.domain.entity.StudyGoal;
 import com.studysync.domain.entity.StudySession;
 import com.studysync.domain.entity.DailyReflection;
 import com.studysync.domain.entity.Task;
-import com.studysync.domain.valueobject.TaskCategory;
-import com.studysync.domain.valueobject.TaskPriority;
 import com.studysync.domain.valueobject.TaskStatus;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -25,16 +22,13 @@ import javafx.scene.input.TransferMode;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.function.BiConsumer;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import javafx.animation.Timeline;
@@ -48,7 +42,6 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
     private final StudyService studyService;
     private final DateTimeService dateTimeService;
     private final TaskService taskService;
-    private final CategoryService categoryService;
 
     private final Consumer<Node> showModal;
     private final Runnable closeModal;
@@ -60,22 +53,12 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
     private StudySession currentSession;
     private Timeline sessionTimer;
 
-    private enum PlannerTaskView {
-        TODAY,
-        ALL_TASKS
-    }
-
-    // Sort / group state for the tasks section
-    private String currentSort = "Status";
-    private String currentGroup = "None";
     private GoalListAgenda.Group goalGroup = GoalListAgenda.Group.TASK;
     private GoalListAgenda.Sort goalSort = GoalListAgenda.Sort.STATUS;
     // Task IDs survive refreshes and renames; null is the "No task" group.
     private final Set<String> collapsedGoalTaskIds = new HashSet<>();
-    private PlannerTaskView currentTaskView = PlannerTaskView.TODAY;
 
     // UI containers that get rebuilt on navigation
-    private VBox tasksContainer;
     private FlowPane attemptOverviewContainer;
     private FlowPane scheduledContainer;
     private VBox goalsContainer;
@@ -86,7 +69,6 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
     private Label sessionsTitle;
     private final Label plannerError = new Label();
     private Map<String, Task> tasksById = Map.of();
-    private List<StudyGoal> retryableGoals = List.of();
     private Map<String, PlannerAgenda.Entry> planningEntries = Map.of();
     private final List<Button> goalSessionButtons = new ArrayList<>();
     private static final DataFormat PLAN_DRAG = new DataFormat("application/x-studysync-planner-entry");
@@ -94,8 +76,6 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
     private static final double PLAN_TILE_WIDTH = 132;
     private static final double PLAN_TILE_HEIGHT = 92;
     private List<StudyGoal> displayDateAttempts = List.of();
-    private Map<String, List<StudyGoal>> displayDateAttemptsByTaskId = Map.of();
-    private Set<String> taskIdsWithAttemptsOnDisplayDate = Set.of();
     private FlowPane sessionsFlowPane;
     private TextArea reflectionArea;
     private ProgressBar dailyProgressBar;
@@ -114,12 +94,11 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
     // ──────────────────────────────────────────────
 
     public StudyPlannerPanel(StudyService studyService, DateTimeService dateTimeService,
-                             TaskService taskService, CategoryService categoryService,
+                             TaskService taskService,
                              Consumer<Node> showModal, Runnable closeModal) {
         this.studyService = studyService;
         this.dateTimeService = dateTimeService;
         this.taskService = taskService;
-        this.categoryService = categoryService;
         this.showModal = showModal;
         this.closeModal = closeModal;
         this.displayDate = dateTimeService.getCurrentDate();
@@ -191,7 +170,6 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         GridPane.setValignment(goals, javafx.geometry.VPos.TOP);
         GridPane.setFillHeight(goals, false); // as tall as its goals, not as the other column
         mainContent.getChildren().add(columns);
-        createTasksSection(mainContent);
         createReflectionSection(mainContent);
     }
 
@@ -257,73 +235,6 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         plannerError.setManaged(false);
         header.getChildren().addAll(navRow, scheduledContainer, dailyProgressBar, progressLabel, attemptOverviewContainer, plannerError);
         mainContent.getChildren().add(header);
-    }
-
-    /** Secondary task browsing retains the original filters and creation shortcut. */
-    private void createTasksSection(VBox mainContent) {
-        VBox section = new VBox(15);
-        section.setPadding(new Insets(16));
-        Button createTask = new Button("+ Create Task");
-        createTask.getStyleClass().add("btn-primary");
-        createTask.setOnAction(event -> showCreateTaskDialog());
-
-        // Sort / group toolbar
-        FlowPane toolbar = new FlowPane(10, 8);
-        toolbar.setAlignment(Pos.CENTER_LEFT);
-
-        ToggleButton todayViewBtn = new ToggleButton("Selected day");
-        ToggleButton allTasksViewBtn = new ToggleButton("All Tasks");
-        ToggleGroup viewGroup = new ToggleGroup();
-        todayViewBtn.setToggleGroup(viewGroup);
-        allTasksViewBtn.setToggleGroup(viewGroup);
-        todayViewBtn.setSelected(currentTaskView == PlannerTaskView.TODAY);
-        allTasksViewBtn.setSelected(currentTaskView == PlannerTaskView.ALL_TASKS);
-        todayViewBtn.getStyleClass().addAll("planner-view-toggle", "btn-small");
-        allTasksViewBtn.getStyleClass().addAll("planner-view-toggle", "btn-small");
-        todayViewBtn.setOnAction(e -> {
-            if (!todayViewBtn.isSelected()) {
-                todayViewBtn.setSelected(true);
-            }
-            currentTaskView = PlannerTaskView.TODAY;
-            updateTasksDisplay();
-        });
-        allTasksViewBtn.setOnAction(e -> {
-            if (!allTasksViewBtn.isSelected()) {
-                allTasksViewBtn.setSelected(true);
-            }
-            currentTaskView = PlannerTaskView.ALL_TASKS;
-            updateTasksDisplay();
-        });
-
-        Label sortLabel = new Label("Sort:");
-        TaskStyleUtils.fontBold(sortLabel, 12);
-        ComboBox<String> sortCombo = new ComboBox<>();
-        sortCombo.getItems().addAll("Status", "Priority", "Deadline", "Title");
-        sortCombo.setValue(currentSort);
-        sortCombo.setOnAction(e -> {
-            currentSort = sortCombo.getValue();
-            updateTasksDisplay();
-        });
-
-        Label groupLabel = new Label("Group:");
-        TaskStyleUtils.fontBold(groupLabel, 12);
-        ComboBox<String> groupCombo = new ComboBox<>();
-        groupCombo.getItems().addAll("None", "Status", "Category", "Reason");
-        groupCombo.setValue(currentGroup);
-        groupCombo.setOnAction(e -> {
-            currentGroup = groupCombo.getValue();
-            updateTasksDisplay();
-        });
-
-        toolbar.getChildren().addAll(
-                todayViewBtn, allTasksViewBtn, sortLabel, sortCombo, groupLabel, groupCombo);
-
-        tasksContainer = new VBox(10);
-        section.getChildren().addAll(toolbar, createTask, tasksContainer);
-        TitledPane browse = new TitledPane("Browse tasks", section);
-        browse.setExpanded(false);
-        browse.setAnimated(false);
-        mainContent.getChildren().add(browse);
     }
 
     /** Group and sort controls for the goal list; the rules are in {@link GoalListAgenda}. */
@@ -467,7 +378,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
     private void updateTasksDisplay() {
         tasksById = new LinkedHashMap<>();
         taskService.getTasks().forEach(task -> tasksById.putIfAbsent(task.getId(), task));
-        refreshDisplayDateAttemptCache();
+        displayDateAttempts = getAllAttemptsForDisplayDate();
         updateAttemptOverview();
         goalsTitle.setText(displayDate.equals(dateTimeService.getCurrentDate()) ? "Today's Goals" : "Goals");
         goalsContainer.getChildren().clear();
@@ -500,7 +411,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
 
         LocalDate today = dateTimeService.getCurrentDate();
         // Missed goals can be retried on today or any later day, never on a past one.
-        retryableGoals = displayDate.isBefore(today) ? List.of() : StudyGoal.findDelayedAndNotReplanned();
+        List<StudyGoal> retryableGoals = displayDate.isBefore(today) ? List.of() : StudyGoal.findDelayedAndNotReplanned();
         PlannerAgenda.Plan plan = PlannerAgenda.build(displayDate, today,
                 new ArrayList<>(tasksById.values()), displayDateAttempts,
                 retryableGoals,
@@ -535,7 +446,6 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
             needsPlanContainer.getChildren().add(mutedLabel("No tasks to plan for this day."));
         }
         updateScheduled(today, taskHint);
-        updateTaskBrowser();
         syncSessionControls();
     }
 
@@ -806,23 +716,6 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         plannerError.setManaged(true);
     }
 
-    private void updateTaskBrowser() {
-        tasksContainer.getChildren().clear();
-        List<Task> tasks = new ArrayList<>(tasksForCurrentView());
-        tasks.sort(taskSortComparator());
-        Map<String, List<Task>> groups = new LinkedHashMap<>();
-        tasks.forEach(task -> groups.computeIfAbsent(groupKeyFor(task), key -> new ArrayList<>()).add(task));
-        groups.forEach((name, items) -> {
-            if (!name.isEmpty()) {
-                tasksContainer.getChildren().add(mutedLabel(name));
-            }
-            items.forEach(task -> tasksContainer.getChildren().add(buildTaskRow(task)));
-        });
-        if (tasks.isEmpty()) {
-            tasksContainer.getChildren().add(mutedLabel("No active tasks in this view."));
-        }
-    }
-
     private void updateAttemptOverview() {
         if (attemptOverviewContainer == null) {
             return;
@@ -891,177 +784,12 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         return studyService.getAllGoalsForDate(displayDate);
     }
 
-    private void refreshDisplayDateAttemptCache() {
-        displayDateAttempts = getAllAttemptsForDisplayDate();
-        displayDateAttemptsByTaskId = displayDateAttempts.stream()
-                .filter(goal -> goal.getTaskId() != null && !goal.getTaskId().isBlank())
-                .collect(Collectors.groupingBy(
-                        StudyGoal::getTaskId,
-                        LinkedHashMap::new,
-                        Collectors.toList()));
-        taskIdsWithAttemptsOnDisplayDate = new HashSet<>(displayDateAttemptsByTaskId.keySet());
-    }
-
-    private List<Task> tasksForCurrentView() {
-        if (currentTaskView == PlannerTaskView.ALL_TASKS) {
-            return tasksById.values().stream()
-                    .filter(this::isActivePlannerTask)
-                    .toList();
-        }
-        return taskService.getTasksForDate(displayDate);
-    }
-
-    private boolean isActivePlannerTask(Task task) {
-        return CalendarAgenda.isActive(task.getStatus());
-    }
-
-    private boolean hasGoalOnDisplayDate(Task task) {
-        return task != null && taskIdsWithAttemptsOnDisplayDate.contains(task.getId());
-    }
-
-    /** Returns a comparator based on the user's current sort choice. */
-    private Comparator<Task> taskSortComparator() {
-        return switch (currentSort) {
-            case "Priority" -> Comparator.comparingInt(
-                    (Task t) -> t.getPriority() != null ? t.getPriority().stars() : 0).reversed()
-                    .thenComparing(Task::getTitle, String.CASE_INSENSITIVE_ORDER);
-            case "Deadline" -> Comparator.comparing(
-                    (Task t) -> t.getDeadline() != null ? t.getDeadline() : LocalDate.MAX)
-                    .thenComparing(Task::getTitle, String.CASE_INSENSITIVE_ORDER);
-            case "Title" -> Comparator.comparing(Task::getTitle, String.CASE_INSENSITIVE_ORDER);
-            default -> Comparator.comparingInt((Task t) -> statusOrder(t.getStatus()))
-                    .thenComparing(Task::getTitle, String.CASE_INSENSITIVE_ORDER);
-        };
-    }
-
-    /** Defines a display-friendly ordering for task statuses. */
-    private static int statusOrder(TaskStatus s) {
-        return switch (s) {
-            case IN_PROGRESS -> 0;
-            case OPEN -> 1;
-            case DELAYED -> 2;
-            case POSTPONED -> 3;
-            case COMPLETED -> 4;
-            case CANCELLED -> 5;
-        };
-    }
-
-    /** Returns the grouping key for a task based on the current group choice. */
-    private String groupKeyFor(Task task) {
-        return switch (currentGroup) {
-            case "Status" -> task.getStatus().name();
-            case "Category" -> task.getCategory() != null && !task.getCategory().isBlank()
-                    ? task.getCategory() : "Uncategorized";
-            case "Reason" -> reasonGroupKeyFor(task);
-            default -> "";
-        };
-    }
-
-    private String reasonGroupKeyFor(Task task) {
-        boolean surfaces = taskService.taskSurfacesOn(task, displayDate);
-        LocalDate deadline = task.getDeadline();
-        // Deadline state is checked before recurrence: a recurring task that is
-        // late is here because it is late, not because today is its day.
-        if (surfaces && deadline != null && deadline.isBefore(displayDate)) {
-            return "Overdue";
-        }
-        if (surfaces && deadline != null && deadline.equals(displayDate)) {
-            return "Due";
-        }
-        if (surfaces && taskService.isRecurringOccurrence(task, displayDate)) {
-            return "Recurring";
-        }
-        if (hasGoalOnDisplayDate(task)) {
-            return "Has goal";
-        }
-        if (currentTaskView == PlannerTaskView.TODAY
-                && !task.isRecurring()
-                && deadline == null
-                && isActivePlannerTask(task)
-                && displayDate.equals(dateTimeService.getCurrentDate())) {
-            return "Open (no deadline)";
-        }
-        return "Other active tasks";
-    }
-
-    private Node buildTaskRow(Task task) {
-        VBox row = new VBox(6);
-        row.getStyleClass().add("planner-task-row");
-        Label title = new Label(taskTitle(task));
-        title.setWrapText(true);
-        TaskStyleUtils.fontSemiBold(title, 13);
-        Label status = mutedLabel(task.getStatus() + " · "
-                + (task.getPriority() == null ? "" : task.getPriority() + " · ") + reasonGroupKeyFor(task));
-        TaskStyleUtils.textColor(status, TaskStyleUtils.statusTextColor(task.getStatus()));
-        if (task.isRecurring()) {
-            status.setText(status.getText() + " · " + task.getRecurringSummary());
-        }
-        if (task.getDeadline() != null) {
-            status.setText(status.getText() + " · due " + task.getDeadline());
-        }
-        Button add = new Button("+ Add goal");
-        add.getStyleClass().addAll("btn-purple", "btn-small");
-        add.setOnAction(event -> showAddGoalDialog(task));
-        row.getChildren().addAll(title, status, add);
-        FlowPane badges = new FlowPane(6, 4);
-        badges.getChildren().addAll(createTaskAttemptBadges(task));
-        if (TaskStyleUtils.isOverdue(task, displayDate)) {
-            badges.getChildren().add(TaskStyleUtils.createOverdueBadge());
-        } else if (TaskStyleUtils.isDueToday(task, displayDate)) {
-            badges.getChildren().add(TaskStyleUtils.createDueTodayBadge());
-        } else if (task.isReminderDue(displayDate)) {
-            badges.getChildren().add(TaskStyleUtils.createReminderBadge(
-                    ChronoUnit.DAYS.between(displayDate, task.getDeadline())));
-        }
-        if (!badges.getChildren().isEmpty()) {
-            row.getChildren().add(badges);
-        }
-        retryableGoals.stream().filter(goal -> task.getId().equals(goal.getTaskId())).forEach(goal ->
-                row.getChildren().add(buildTaskRetryRow(goal, null)));
-        return row;
-    }
-
-    private List<Label> createTaskAttemptBadges(Task task) {
-        List<StudyGoal> attempts = displayDateAttemptsByTaskId.getOrDefault(task.getId(), List.of());
-        if (attempts.isEmpty()) {
-            return List.of();
-        }
-        long pending = attempts.stream()
-                .filter(goal -> goal.getAttemptOutcome() == StudyGoal.AttemptOutcome.PENDING).count();
-        long achieved = attempts.stream().filter(StudyGoal::isAchieved).count();
-        long missed = attempts.stream()
-                .filter(goal -> goal.getAttemptOutcome() == StudyGoal.AttemptOutcome.MISSED).count();
-        long retries = attempts.stream().filter(goal -> goal.getMissedAttemptCount() > 0).count();
-        List<Label> badges = new ArrayList<>();
-        badges.add(TaskStyleUtils.createAttemptBadge(attempts.size() + " goal" + (attempts.size() == 1 ? "" : "s"),
-                TaskStyleUtils.COLOR_PRIMARY, TaskStyleUtils.TINT_NEUTRAL));
-        if (pending > 0) {
-            badges.add(TaskStyleUtils.createAttemptBadge(pending + " pending",
-                    TaskStyleUtils.COLOR_PRIMARY, TaskStyleUtils.TINT_PRIMARY));
-        }
-        if (retries > 0) {
-            badges.add(TaskStyleUtils.createAttemptBadge(retries + " retry",
-                    TaskStyleUtils.retryTextColor(), TaskStyleUtils.retryBackgroundColor()));
-        }
-        if (achieved > 0) {
-            badges.add(TaskStyleUtils.createAttemptBadge(achieved + " done",
-                    TaskStyleUtils.COLOR_SUCCESS, TaskStyleUtils.TINT_SUCCESS));
-        }
-        if (missed > 0) {
-            badges.add(TaskStyleUtils.createAttemptBadge(missed + " missed",
-                    TaskStyleUtils.COLOR_DANGER, TaskStyleUtils.TINT_DANGER));
-        }
-        return badges;
-    }
-
     /**
      * A missed goal as a card: text on top, actions on their own line so their labels never truncate.
-     * Inside the retry dialog its actions return to that dialog; in the task browser ({@code dialog}
-     * null) they just refresh the planner.
+     * The day the row advertises is the day it saves to, even if the planner's date changes later.
      */
     private VBox buildTaskRetryRow(StudyGoal goal, RetryDialog dialog) {
-        // The day the row advertises is the day it saves to, even if the planner's date changes later.
-        LocalDate target = dialog != null ? dialog.target : displayDate;
+        LocalDate target = dialog.target;
         VBox row = new VBox(4);
         row.getStyleClass().add("planner-retry-row");
 
@@ -1077,13 +805,10 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         replanBtn.setGraphic(TaskStyleUtils.iconLabel("\u21BA", 12));
         replanBtn.getStyleClass().addAll("btn-orange", "btn-small");
         Button editBtn = editGoalButton(goal);
-        if (dialog != null) {
-            editBtn.setOnAction(e -> showEditGoalDialog(goal,
-                    refreshError -> dialog.showAfterRefresh("Goal saved.", false, refreshError),
-                    dialog::reopen));
-        }
-        MenuButton more = goalActions(goal, dialog == null ? null
-                : () -> dialog.refresh("Updated \u201C" + goal.getDescription() + "\u201D.", false));
+        editBtn.setOnAction(e -> showEditGoalDialog(goal,
+                refreshError -> dialog.showAfterRefresh("Goal saved.", false, refreshError), dialog::reopen));
+        MenuButton more = goalActions(goal,
+                () -> dialog.refresh("Updated \u201C" + goal.getDescription() + "\u201D.", false));
         FlowPane actions = new FlowPane(6, 6, replanBtn, editBtn, more);
         actions.setPadding(new Insets(4, 0, 0, 0));
         actions.getChildren().forEach(node -> ((Region) node).setMinWidth(Region.USE_PREF_SIZE));
@@ -1145,36 +870,26 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         String day = retryDayName(target);
         String error = null;
         if (target.isBefore(dateTimeService.getCurrentDate())) {
-            error = "This retry was for a day that has now passed, so it was not planned. "
-                    + (dialog != null ? "The list has been updated." : "Refresh the planner and try again.");
+            error = "This retry was for a day that has now passed, so it was not planned. The list has been updated.";
         } else {
             try {
                 boolean planned = wasToday
                         ? studyService.replanGoalForToday(goal.getId(), choice)
                         : studyService.planGoalAttempt(goal.getId(), target, choice);
                 if (!planned) {
-                    error = dialog != null
-                            ? "This goal is no longer ready to retry. The list has been updated."
-                            : "This goal is no longer ready to retry. Refresh the planner and try again.";
+                    error = "This goal is no longer ready to retry. The list has been updated.";
                 }
             } catch (Exception ex) {
                 error = "Could not plan retry: " + ex.getMessage();
             }
         }
-        if (dialog != null) {
-            String name = "“" + goal.getDescription() + "”";
-            String done = choice == StudyService.CompletedChecklist.MARK_DONE
-                    ? "Marked " + name + (wasToday ? " done." : " done today.")
-                    : choice == StudyService.CompletedChecklist.START_OVER
-                    ? "Planned " + name + " for " + day + " with its checklist cleared."
-                    : "Planned " + name + " for " + day + ".";
-            dialog.refresh(error != null ? error : done, error != null);
-        } else {
-            refreshAfterChange();
-            if (error != null) {
-                showPlannerError(error);
-            }
-        }
+        String name = "“" + goal.getDescription() + "”";
+        String done = choice == StudyService.CompletedChecklist.MARK_DONE
+                ? "Marked " + name + (wasToday ? " done." : " done today.")
+                : choice == StudyService.CompletedChecklist.START_OVER
+                ? "Planned " + name + " for " + day + " with its checklist cleared."
+                : "Planned " + name + " for " + day + ".";
+        dialog.refresh(error != null ? error : done, error != null);
     }
 
     private String formatRetryAttemptSummary(StudyGoal goal) {
@@ -1703,22 +1418,32 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         return text.length() > 60 ? text.substring(0, 57) + "\u2026" : text;
     }
 
-    /** Fills the link ComboBox with today's goals, then tasks not already covered by one. */
+    /** Fills the link ComboBox with today's pending goals, then tasks from today's plan not already covered by one. */
     private void populateSessionLinkCombo(ComboBox<Object> combo) {
         Object selected = combo.getValue();
         combo.getItems().clear();
         combo.getItems().add(null);
         LocalDate today = dateTimeService.getCurrentDate();
-        List<StudyGoal> goals = studyService.getStudyGoalsForDate(today).stream()
-                .filter(g -> !g.isAchieved())
+        List<StudyGoal> todayAttempts = studyService.getAllGoalsForDate(today);
+        List<StudyGoal> goals = todayAttempts.stream()
+                .filter(goal -> !goal.isDropped() && !goal.isDroppedAttempt()
+                        && goal.getAttemptOutcome() == StudyGoal.AttemptOutcome.PENDING)
                 .toList();
         combo.getItems().addAll(goals);
         Set<String> linkedTaskIds = goals.stream()
                 .map(StudyGoal::getTaskId)
                 .filter(id -> id != null && !id.isBlank())
                 .collect(java.util.stream.Collectors.toSet());
-        taskService.getTasksForDate(today).stream()
-                .filter(t -> !linkedTaskIds.contains(t.getId()))
+        List<Task> allTasks = taskService.getTasks();
+        tasksById = new LinkedHashMap<>();
+        allTasks.forEach(task -> tasksById.putIfAbsent(task.getId(), task));
+        PlannerAgenda.build(today, today, allTasks, todayAttempts,
+                        StudyGoal.findDelayedAndNotReplanned(),
+                        taskService.getMissedRecurringOccurrences(today),
+                        taskService::isRecurringOccurrence)
+                .entries().stream()
+                .map(PlannerAgenda.Entry::task)
+                .filter(task -> task != null && !linkedTaskIds.contains(task.getId()))
                 .forEach(combo.getItems()::add);
         // Re-select by id: StudyGoal has no equals(), and the previously
         // selected instance is never in the freshly loaded list.
@@ -1809,219 +1534,6 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
     // DIALOGS
     // ──────────────────────────────────────────────
 
-    private void showCreateTaskDialog() {
-        VBox form = new VBox(10);
-        form.setPadding(new Insets(20));
-        form.getStyleClass().add("modal-content");
-        form.setMaxWidth(480);
-        form.setMaxHeight(Region.USE_PREF_SIZE);
-
-        Label formTitle = new Label("Create a new task");
-        TaskStyleUtils.fontBold(formTitle, 16);
-
-        // Title
-        TextField titleField = new TextField();
-        titleField.setPromptText("Task title *");
-        titleField.setMaxWidth(Double.MAX_VALUE);
-
-        // Description
-        TextArea descArea = new TextArea();
-        descArea.setPromptText("Description (optional)");
-        descArea.setPrefRowCount(3);
-        descArea.setWrapText(true);
-        descArea.setMaxWidth(Double.MAX_VALUE);
-
-        // Category
-        ComboBox<TaskCategory> catCombo = new ComboBox<>();
-        catCombo.setPromptText("Category *");
-        catCombo.setMaxWidth(Double.MAX_VALUE);
-        catCombo.getItems().addAll(categoryService.getCategories());
-
-        // New category inline
-        TextField newCatField = new TextField();
-        newCatField.setPromptText("Or type new category name…");
-        Button addCatBtn = new Button("+ Add");
-        addCatBtn.getStyleClass().addAll("btn-primary", "btn-small");
-        addCatBtn.setOnAction(e -> {
-            String name = newCatField.getText().trim();
-            if (name.isEmpty()) return;
-            try {
-                if (categoryService.getCategories().stream().noneMatch(c -> c.name().equalsIgnoreCase(name))) {
-                    categoryService.addCategory(name);
-                }
-                catCombo.getItems().setAll(categoryService.getCategories());
-                catCombo.getItems().stream().filter(c -> c.name().equalsIgnoreCase(name))
-                        .findFirst().ifPresent(catCombo::setValue);
-                newCatField.clear();
-            } catch (Exception ex) {
-                showInlineError(form, "Could not add category: " + ex.getMessage());
-            }
-        });
-        HBox newCatRow = new HBox(8, newCatField, addCatBtn);
-        HBox.setHgrow(newCatField, Priority.ALWAYS);
-        newCatRow.setAlignment(Pos.CENTER_LEFT);
-
-        // Priority
-        ComboBox<Integer> priorityCombo = new ComboBox<>();
-        priorityCombo.setPromptText("Priority *");
-        priorityCombo.setMaxWidth(Double.MAX_VALUE);
-        priorityCombo.getItems().addAll(5, 4, 3, 2, 1);
-        priorityCombo.setCellFactory(lv -> starCell());
-        priorityCombo.setButtonCell(starCell());
-
-        // Deadline
-        DatePicker deadlinePicker = new DatePicker();
-        deadlinePicker.setPromptText("Deadline (optional)");
-        deadlinePicker.setMaxWidth(Double.MAX_VALUE);
-
-        // Recurring
-        CheckBox recurringCheck = new CheckBox("Recurring task");
-        TaskStyleUtils.fontBold(recurringCheck, 12);
-
-        VBox recurringOptions = new VBox(8);
-        recurringOptions.setPadding(new Insets(8));
-        recurringOptions.setStyle("-fx-background-color: #f0f8ff; -fx-background-radius: 5;"
-                + " -fx-border-color: #b0d4f1; -fx-border-radius: 5;");
-        recurringOptions.setVisible(false);
-        recurringOptions.setManaged(false);
-
-        Spinner<Integer> intervalSpinner = new Spinner<>(1, 4, 1);
-        intervalSpinner.setPrefWidth(70);
-        HBox intervalRow = new HBox(8, intervalSpinner, new Label("week(s)"));
-        intervalRow.setAlignment(Pos.CENTER_LEFT);
-
-        String[] dayLabels = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
-        CheckBox[] dayBoxes = new CheckBox[7];
-        HBox daysRow = new HBox(6);
-        daysRow.setAlignment(Pos.CENTER_LEFT);
-        for (int i = 0; i < 7; i++) {
-            dayBoxes[i] = new CheckBox(dayLabels[i]);
-            TaskStyleUtils.fontNormal(dayBoxes[i], 11);
-            daysRow.getChildren().add(dayBoxes[i]);
-        }
-
-        DatePicker startDatePicker = new DatePicker(LocalDate.now());
-        startDatePicker.setMaxWidth(Double.MAX_VALUE);
-
-        DatePicker recurrenceEndPicker = new DatePicker();
-        recurrenceEndPicker.setPromptText("Never ends");
-        recurrenceEndPicker.setMaxWidth(Double.MAX_VALUE);
-
-        recurringOptions.getChildren().addAll(new Label("Repeat every:"), intervalRow,
-                new Label("On days:"), daysRow,
-                new Label("Start date:"), startDatePicker,
-                new Label("Repeat until:"), recurrenceEndPicker);
-
-        Label deadlineHint = new Label("");
-        TaskStyleUtils.fontNormal(deadlineHint, 10);
-        TaskStyleUtils.textColor(deadlineHint, "#7f8c8d");
-        deadlineHint.setWrapText(true);
-        deadlineHint.setVisible(false);
-        deadlineHint.setManaged(false);
-
-        recurringCheck.selectedProperty().addListener((obs, o, n) -> {
-            recurringOptions.setVisible(n);
-            recurringOptions.setManaged(n);
-            deadlineHint.setVisible(n);
-            deadlineHint.setManaged(n);
-            deadlineHint.setText(n
-                    ? "The deadline is when this task is due. \"Repeat until\" is what stops the repetition."
-                    : "");
-        });
-
-        // Buttons
-        Button createBtn = new Button("Create Task");
-        createBtn.getStyleClass().add("btn-primary");
-        createBtn.setStyle("-fx-padding: 8 18;");
-        Button cancelBtn = new Button("Cancel");
-        cancelBtn.getStyleClass().add("btn-cancel");
-        cancelBtn.setStyle("-fx-padding: 8 18;");
-        cancelBtn.setOnAction(e -> closeModal.run());
-
-        createBtn.setOnAction(e -> {
-            String title = titleField.getText().trim();
-            TaskCategory cat = catCombo.getValue();
-            Integer prio = priorityCombo.getValue();
-            if (title.isEmpty() || cat == null || prio == null) {
-                showInlineError(form, "Title, category and priority are required.");
-                return;
-            }
-
-            String recurPattern = "";
-            if (recurringCheck.isSelected()) {
-                StringBuilder days = new StringBuilder();
-                for (int i = 0; i < 7; i++) {
-                    if (dayBoxes[i].isSelected()) {
-                        if (days.length() > 0) days.append(",");
-                        days.append(i + 1);
-                    }
-                }
-                if (days.length() == 0) {
-                    showInlineError(form, "Select at least one day for the recurring schedule.");
-                    return;
-                }
-                recurPattern = intervalSpinner.getValue() + ":" + days;
-            }
-
-            try {
-                LocalDate startDate = recurringCheck.isSelected() ? startDatePicker.getValue() : null;
-                LocalDate recurrenceEnd = recurringCheck.isSelected() ? recurrenceEndPicker.getValue() : null;
-                Task newTask = new Task(null, title, descArea.getText().trim(),
-                        cat.name(), new TaskPriority(prio),
-                        deadlinePicker.getValue(), TaskStatus.OPEN, 0, recurPattern, startDate, recurrenceEnd);
-                taskService.addTask(newTask);
-                closeModal.run();
-                updateTasksDisplay();
-            } catch (Exception ex) {
-                showInlineError(form, ex.getMessage());
-            }
-        });
-
-        HBox btnRow = new HBox(10, createBtn, cancelBtn);
-        btnRow.setAlignment(Pos.CENTER_RIGHT);
-        btnRow.setPadding(new Insets(8, 0, 0, 0));
-
-        form.getChildren().addAll(formTitle,
-                new Label("Title:"), titleField,
-                new Label("Description:"), descArea,
-                new Label("Category:"), catCombo, newCatRow,
-                new Label("Priority:"), priorityCombo,
-                new Label("Deadline:"), deadlinePicker, deadlineHint,
-                recurringCheck, recurringOptions, btnRow);
-
-        ScrollPane wrapper = new ScrollPane(form);
-        wrapper.setFitToWidth(true);
-        wrapper.getStyleClass().add("transparent-bg");
-        wrapper.setMaxWidth(520);
-        wrapper.setMaxHeight(600);
-        showModal.accept(wrapper);
-    }
-
-    private void showInlineError(VBox form, String message) {
-        form.getChildren().removeIf(n -> "error-label".equals(n.getUserData()));
-        Label err = new Label(message);
-        err.setGraphic(TaskStyleUtils.iconLabel("\u26A0", 12));
-        err.setUserData("error-label");
-        TaskStyleUtils.fontNormal(err, 12);
-        TaskStyleUtils.textColor(err, "#e74c3c");
-        err.setWrapText(true);
-        form.getChildren().add(err);
-    }
-
-    private ListCell<Integer> starCell() {
-        return new ListCell<>() {
-            @Override
-            protected void updateItem(Integer item, boolean empty) {
-                super.updateItem(item, empty);
-                if (empty || item == null) {
-                    setText(null);
-                } else {
-                    setText(new TaskPriority(item).toString() + " (" + item + " star" + (item == 1 ? "" : "s") + ")");
-                }
-            }
-        };
-    }
-
     private void showAddGoalDialog(Task linkedTask) {
         showAddGoalDialog(linkedTask, refreshError -> closeModal.run(), closeModal);
     }
@@ -2091,7 +1603,8 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
                     criteriaLabel, criteriaArea, new VBox(4, taskLabel, taskCombo));
         } else {
             List<Task> subtasks = tasksById.values().stream()
-                    .filter(task -> linkedTask.getId().equals(task.getParentId()) && isActivePlannerTask(task))
+                    .filter(task -> linkedTask.getId().equals(task.getParentId())
+                            && CalendarAgenda.isActive(task.getStatus()))
                     .sorted(TaskListAgenda.TASK_ORDER).toList();
             taskCombo.getItems().add(linkedTask);
             taskCombo.getItems().addAll(subtasks);

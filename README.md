@@ -31,6 +31,7 @@ StudySync provides comprehensive academic management with three main modules:
 * **Complete tasks from the planner**: With goals grouped by task, a task heading's **Complete task** button finishes the task (and its unfinished subtasks, or the parent it was the last unfinished subtask of). If any of them still has pending goals, choose whether to mark today's done and drop later ones, drop them all, or leave them pending.
 * **Goal outcomes**: Use a goal's **More** menu to mark an attempt as missed and retry it, or **Drop goal** when it is no longer achievable or relevant. Dropping adds no failure penalty or completion credit, preserves earlier missed attempts and study time, and accepts an optional reason. Dropped goals stay in history and can be reopened for a new date; the planner groups them under **Dropped**.
 * **Future Goal Planning**: Navigate to any future date and plan goals ahead via DatePicker
+* **Needs a plan** includes every **In Progress** task on the selected date, including recurring tasks between occurrences. Use the **Tasks** tab to browse or create tasks.
 * **Recurring Tasks**: Define repeating task schedules (e.g. every week on Mon/Wed/Fri). Under the date, the planner shows which recurring tasks are scheduled on the selected day and whether each is not planned, planned, done or missed; double-click or drag one to plan it
 * **Daily Reflections**: A diary tab holding every entry you have ever written — search them, write a day at a time with autosave, or read the whole diary back as a thread of dated entries
 * **Markdown Diary Entries**: Reflections are markdown — headings, lists and tables (there is a button for those) — written as source and read rendered, and exportable as one `YYYY-MM-DD.md` file per day into any folder or Obsidian vault
@@ -49,7 +50,7 @@ StudySync provides comprehensive academic management with three main modules:
 * **Safe deletion**: Deleting a parent also deletes all its subtasks after confirming their count. Notes, links and reschedule history are deleted; goals and study sessions remain with their task links cleared. **Delete matching tasks** applies the current filters and confirms the total and the subtasks deleted with their parents, including children outside those filters.
 * **Notes and links**: Edit Markdown notes in the task form and expand **Read notes** for the rendered view. Add URLs with optional titles, reorder them with the arrows, and use **Open** for your system browser. Only `http://` and `https://` links are accepted.
 * **Category Management**: Create and manage custom categories for better organization
-* **Task Reminders**: Choose how many days before a deadline a task starts reminding you; it shows a countdown badge and appears under "Coming up" in the planner
+* **Task reminders** show a countdown badge starting the number of days you choose before the deadline. Tasks listed solely for their reminder appear under **Coming up** in the planner.
 * **Data Persistence**: All data stored reliably in embedded H2 database
 
 ### Upgrading from projects

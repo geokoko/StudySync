@@ -743,16 +743,12 @@
     -fx-background-radius: 3;
 }
 
-.cal-plan-item,
-.planner-task-row {
+.cal-plan-item {
     -fx-background-color: white;
     -fx-background-radius: 6;
     -fx-border-color: #dfe4ea;
     -fx-border-radius: 6;
     -fx-padding: 8 10 8 10;
-}
-
-.cal-plan-item {
     -fx-cursor: move;
 }
 

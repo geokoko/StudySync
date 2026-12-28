@@ -43,6 +43,66 @@ class PlannerAgendaTest {
     }
 
     @Test
+    void inProgressWorkIsAvailableOnAnyDayWithoutADeadlineOrOccurrence() {
+        Task undated = task("undated", null);
+        undated.setStatus(TaskStatus.IN_PROGRESS);
+        Task weekly = recurring("weekly", "1:2");
+        weekly.setStatus(TaskStatus.IN_PROGRESS);
+        Task open = task("open", TODAY.plusWeeks(2));
+
+        for (LocalDate date : List.of(TODAY.minusDays(1), TODAY.plusDays(1))) {
+            Plan plan = plan(date, List.of(undated, weekly, open));
+            assertEquals(List.of(Kind.IN_PROGRESS, Kind.IN_PROGRESS), kinds(plan.entries()));
+            assertEquals(List.of(undated, weekly), tasks(plan.needed().getFirst()));
+            assertTrue(scheduled(date, List.of(weekly), List.of()).isEmpty());
+        }
+        assertEquals(List.of(Kind.RECURRING), kinds(plan(TODAY, List.of(weekly)).entries()));
+    }
+
+    @Test
+    void inProgressRecurringWorkRespectsStartDateAndEndDateWithoutADeadline() {
+        Task futureStart = recurring("future start", "1:2");
+        futureStart.setStatus(TaskStatus.IN_PROGRESS);
+        futureStart.setStartDate(TODAY.plusDays(3));
+        futureStart.setDeadline(TODAY.minusDays(1));
+        assertTrue(build(TODAY, List.of(futureStart), List.of(), List.of(), List.of()).isEmpty());
+
+        Task endedNoDeadline = recurring("ended", "1:2");
+        endedNoDeadline.setStatus(TaskStatus.IN_PROGRESS);
+        endedNoDeadline.setRecurrenceEndDate(TODAY.minusDays(1));
+        assertTrue(build(TODAY, List.of(endedNoDeadline), List.of(), List.of(), List.of()).isEmpty());
+        assertEquals(List.of(Kind.IN_PROGRESS),
+                kinds(build(TODAY.minusDays(1), List.of(endedNoDeadline), List.of(), List.of(), List.of())));
+
+        Task endedWithDeadline = recurring("ended with deadline", "1:2");
+        endedWithDeadline.setStatus(TaskStatus.IN_PROGRESS);
+        endedWithDeadline.setRecurrenceEndDate(TODAY.minusDays(1));
+        endedWithDeadline.setDeadline(TODAY.plusDays(5));
+        assertEquals(List.of(Kind.IN_PROGRESS),
+                kinds(build(TODAY, List.of(endedWithDeadline), List.of(), List.of(), List.of())));
+    }
+
+    @Test
+    void inProgressReminderLeavesComingUpAndParentBringsQuietSubtasks() {
+        Task reminded = task("Reminded parent", TODAY.plusDays(2));
+        reminded.setStatus(TaskStatus.IN_PROGRESS);
+        reminded.setRemindDaysBefore(3);
+        Task quietChild = child("Quiet child", reminded, TODAY.plusWeeks(2));
+
+        Plan todayPlan = plan(TODAY, List.of(reminded, quietChild));
+        assertTrue(todayPlan.comingUp().isEmpty());
+        assertEquals(1, todayPlan.needed().size());
+        Block block = todayPlan.needed().getFirst();
+        assertEquals(List.of(reminded, quietChild), tasks(block));
+        assertEquals(List.of(Kind.IN_PROGRESS, Kind.SUBTASK), kinds(block.entries()));
+        assertEquals("in progress · due Thu, Oct 22", block.header().reason());
+
+        Plan tomorrowPlan = plan(TODAY.plusDays(1), List.of(reminded, quietChild));
+        assertEquals(List.of(reminded, quietChild), tasks(tomorrowPlan.needed().getFirst()));
+        assertEquals("in progress", tomorrowPlan.needed().getFirst().header().reason());
+    }
+
+    @Test
     void completedCancelledAndPostponedTasksDoNotQualify() {
         for (TaskStatus status : List.of(TaskStatus.COMPLETED, TaskStatus.CANCELLED, TaskStatus.POSTPONED)) {
             Task task = task("closed", TODAY.minusDays(1));
@@ -385,14 +445,16 @@ class PlannerAgendaTest {
         Task missed = recurring("missed", "1:1");
         Task retry = task("retry", TODAY.plusDays(10));
         Task scheduled = recurring("scheduled", "1:2");
+        Task inProgress = task("in progress", TODAY.plusDays(10));
+        inProgress.setStatus(TaskStatus.IN_PROGRESS);
         Task open = task("open", null);
         Task reminder = task("reminder", TODAY.plusDays(2));
         reminder.setRemindDaysBefore(2);
-        List<Entry> entries = build(TODAY, List.of(reminder, open, scheduled, retry, missed, due, overdue),
+        List<Entry> entries = build(TODAY, List.of(reminder, open, inProgress, scheduled, retry, missed, due, overdue),
                 List.of(), List.of(missed("retry", retry, TODAY.minusDays(1))),
                 List.of(new MissedOccurrence(missed, TODAY.minusDays(1))));
         assertEquals(List.of(Kind.OVERDUE, Kind.DUE, Kind.MISSED, Kind.RETRY,
-                Kind.RECURRING, Kind.OPEN, Kind.REMINDER), kinds(entries));
+                Kind.RECURRING, Kind.IN_PROGRESS, Kind.OPEN, Kind.REMINDER), kinds(entries));
     }
 
     @Test
