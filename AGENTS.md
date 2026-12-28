@@ -64,10 +64,15 @@ files keep their format; do not let a Spring Boot upgrade move it.
 Syncs the whole H2 file. OAuth client credentials live in
 `config/google/drive.properties` (gitignored; template beside it).
 
-- Service mutations mark the database dirty after commit
+- Service mutations mark the database dirty immediately after commit
   (`TransactionSynchronization.afterCommit`: `markDirtyAndSaveLocally` in
-  `TaskService`, `flushLocally` in `StudyService`). The flag
-  is how sync knows there are local changes to upload.
+  `TaskService`, `flushLocally` in `StudyService`) and coalesce disk
+  `CHECKPOINT SYNC` flushes onto a debounced background worker
+  (`GoogleDriveService.scheduleLocalCheckpoint`) so UI edits never block the
+  FX thread. Synchronous `GoogleDriveService.saveLocally()` cancels any pending
+  debounced run and flushes immediately before Drive upload, app exit, explicit
+  Save Locally, or derived startup maintenance (`saveLocallyWithoutDirtyFlag`).
+  The dirty flag is how sync knows there are local changes to upload.
 - A download is never applied to the open database:
   `GoogleDriveService.stageDownloadFromDrive` stages it beside the DB file, and
   `bootstrap/PendingDownloadApplier` swaps it in at the next launch, before

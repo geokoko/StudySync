@@ -3,12 +3,12 @@ package com.studysync.presentation.ui.components;
 import com.studysync.domain.entity.DailyReflection;
 import com.studysync.domain.service.DateTimeService;
 import com.studysync.domain.service.StudyService;
+import com.studysync.presentation.ui.UiExecutor;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.collections.transformation.FilteredList;
-import javafx.concurrent.Worker;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
@@ -16,6 +16,7 @@ import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.DatePicker;
+import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
@@ -29,12 +30,15 @@ import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
 import javafx.scene.input.KeyEvent;
-import javafx.scene.layout.*;
-import javafx.scene.web.WebView;
+import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
+import javafx.scene.layout.StackPane;
+import javafx.scene.layout.VBox;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
 import javafx.util.Duration;
-import netscape.javascript.JSObject;
 
 import java.io.File;
 import java.io.IOException;
@@ -46,14 +50,17 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 
 /**
  * The diary: every past reflection in one browsable, searchable list on the
  * left; on the right either one day open for writing, or the whole diary
- * rendered as a scrolling thread of dated entries.
+ * rendered natively as a virtualized scrolling thread of dated entries.
  *
  * <p>Entries are markdown — tables included — written as source in the editor
- * and read rendered, the way a note in Obsidian works. They can be exported as
+ * and read rendered natively via {@link MarkdownView}. They can be exported as
  * one {@code YYYY-MM-DD.md} file per day.</p>
  *
  * <p>Entries save themselves — a short pause in typing, leaving the editor,
@@ -72,10 +79,14 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
 
     private final StudyService studyService;
     private final DateTimeService dateTimeService;
+    private final Consumer<String> onOpenLink;
+    private final Executor backgroundExecutor;
 
     private final ObservableList<DailyReflection> entries = FXCollections.observableArrayList();
     private final FilteredList<DailyReflection> matches = new FilteredList<>(entries);
     private final ListView<DailyReflection> entryList = new ListView<>(matches);
+    private final ListView<DailyReflection> feedList = new ListView<>(matches);
+    private final Label feedPlaceholder = new Label();
     private final TextField searchField = new TextField();
     private final Label entryCount = new Label();
     private final DatePicker datePicker = new DatePicker();
@@ -83,22 +94,35 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
     private final TextArea editor = new TextArea();
     private final Label wordCount = new Label();
     private final Label status = new Label();
-    private final WebView feed = new WebView();
     private final ToggleButton writeToggle = new ToggleButton("Write");
     private final ToggleButton readToggle = new ToggleButton("Read");
     private final PauseTransition autosave = new PauseTransition(Duration.seconds(1.5));
-    /** Held in a field: {@code JSObject.setMember} does not keep the bridge alive. */
-    private final DiaryBridge bridge = new DiaryBridge();
+    private final PauseTransition searchDebounce = new PauseTransition(Duration.millis(150));
 
     private LocalDate openDate;
     /** Text currently persisted for {@link #openDate}; the editor is dirty when it differs. */
     private String savedText = "";
     /** Set while the editor is being populated, so that doesn't count as typing. */
     private boolean populating;
+    /** Bumped on every async reload; stale background loads compare against it on the FX thread. */
+    private int reloadGeneration;
 
     public ReflectionDiaryPanel(StudyService studyService, DateTimeService dateTimeService) {
+        this(studyService, dateTimeService, null, UiExecutor.shared(), true);
+    }
+
+    public ReflectionDiaryPanel(StudyService studyService, DateTimeService dateTimeService,
+                                Consumer<String> onOpenLink, Executor backgroundExecutor) {
+        this(studyService, dateTimeService, onOpenLink, backgroundExecutor, false);
+    }
+
+    ReflectionDiaryPanel(StudyService studyService, DateTimeService dateTimeService,
+                         Consumer<String> onOpenLink, Executor backgroundExecutor,
+                         boolean loadImmediately) {
         this.studyService = studyService;
         this.dateTimeService = dateTimeService;
+        this.onOpenLink = onOpenLink;
+        this.backgroundExecutor = backgroundExecutor != null ? backgroundExecutor : UiExecutor.shared();
         this.openDate = dateTimeService.getCurrentDate();
 
         getStyleClass().addAll("tab-content-area", "panel-bg-warm");
@@ -108,10 +132,12 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
         BorderPane.setMargin(getCenter(), new Insets(0, 0, 0, 20));
 
         autosave.setOnFinished(e -> flush());
+        searchDebounce.setOnFinished(e -> applyFilter(searchField.getText()));
         dateTimeService.addDateChangeListener(this::onDateChanged);
 
-        reloadEntries();
-        open(openDate);
+        if (loadImmediately) {
+            updateDisplay();
+        }
     }
 
     // ── Layout ──────────────────────────────────────────────────
@@ -128,7 +154,7 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
         TaskStyleUtils.fontBold(title, 20);
 
         searchField.setPromptText("Search entries…");
-        searchField.textProperty().addListener((obs, old, text) -> applyFilter(text));
+        searchField.textProperty().addListener((obs, old, text) -> searchDebounce.playFromStart());
 
         TaskStyleUtils.fontNormal(entryCount, 11);
         TaskStyleUtils.textColor(entryCount, TaskStyleUtils.COLOR_MUTED);
@@ -239,24 +265,18 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
                 e.consume();
             }
         });
-        feed.setVisible(false);
-        feed.setManaged(false);
-        feed.setContextMenuEnabled(false);
-        // The rendered page calls back through window.studysync to open a day.
-        // Only the document this panel generated gets the bridge — never a page
-        // the view was navigated to.
-        feed.getEngine().getLoadWorker().stateProperty().addListener((obs, was, state) -> {
-            if (state == Worker.State.SUCCEEDED && isGeneratedPage()) {
-                try {
-                    JSObject window = (JSObject) feed.getEngine().executeScript("window");
-                    window.setMember("studysync", bridge);
-                } catch (RuntimeException ex) {
-                    // Reading still works; the sidebar remains the way in.
-                }
-            }
-        });
 
-        StackPane body = new StackPane(editor, feed);
+        feedPlaceholder.setWrapText(true);
+        TaskStyleUtils.fontItalic(feedPlaceholder, 13);
+        TaskStyleUtils.textColor(feedPlaceholder, TaskStyleUtils.COLOR_MUTED);
+        updateFeedPlaceholder();
+        feedList.setCellFactory(view -> new FeedCell());
+        feedList.setPlaceholder(feedPlaceholder);
+        feedList.getStyleClass().add("transparent-bg");
+        feedList.setVisible(false);
+        feedList.setManaged(false);
+
+        StackPane body = new StackPane(editor, feedList);
         VBox.setVgrow(body, Priority.ALWAYS);
 
         TaskStyleUtils.fontNormal(wordCount, 11);
@@ -273,12 +293,6 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
     }
 
     // ── Behaviour ───────────────────────────────────────────────
-
-    /** True while the view holds the document this panel built, not a remote page. */
-    private boolean isGeneratedPage() {
-        String location = feed.getEngine().getLocation();
-        return location == null || location.isEmpty() || location.startsWith("about:");
-    }
 
     /** Navigating to a specific day means writing in it — reading is the thread. */
     private void goTo(LocalDate date) {
@@ -334,7 +348,7 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
             savedText = text;
             report(text.isBlank() ? "Entry deleted" : "Saved " + LocalTime.now().format(SAVED_AT_FORMAT),
                     TaskStyleUtils.COLOR_SUCCESS);
-            reloadEntries();
+            reloadEntriesAsync();
             return true;
         } catch (Exception ex) {
             report("Not saved, text kept here: " + ex.getMessage(), TaskStyleUtils.COLOR_DANGER);
@@ -342,59 +356,51 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
         }
     }
 
-    private void reloadEntries() {
-        try {
-            List<DailyReflection> all = studyService.getAllDailyReflections();
-            entries.setAll(all);
-            entryCount.setText(all.size() == 1 ? "1 entry" : all.size() + " entries");
-            syncSelection();
-            if (feed.isVisible()) renderFeed();
-        } catch (Exception ex) {
-            entryCount.setText("Unable to load entries: " + ex.getMessage());
+    private void reloadEntriesAsync() {
+        int generation = ++reloadGeneration;
+        if (entries.isEmpty()) {
+            entryCount.setText("Loading entries…");
         }
+        CompletableFuture.supplyAsync(studyService::getAllDailyReflections, backgroundExecutor)
+                .whenComplete((all, error) -> Platform.runLater(() -> {
+                    if (generation != reloadGeneration) {
+                        return;
+                    }
+                    if (error != null) {
+                        Throwable cause = error.getCause() != null ? error.getCause() : error;
+                        entryCount.setText("Unable to load entries: " + cause.getMessage());
+                        return;
+                    }
+                    List<DailyReflection> loaded = all != null ? all : List.of();
+                    entries.setAll(loaded);
+                    entryCount.setText(loaded.size() == 1 ? "1 entry" : loaded.size() + " entries");
+                    updateFeedPlaceholder();
+                    syncSelection();
+                }));
     }
 
-    /** Swaps the right-hand pane between the day editor and the reading thread. */
+    /** Swaps the right-hand pane between the day editor and the virtualized reading thread. */
     private void showFeed(boolean reading) {
         if (reading) {
             if (!flush()) {
                 writeToggle.setSelected(true);
                 return;
             }
-            renderFeed();
+            updateFeedPlaceholder();
+            feedList.refresh();
         }
-        feed.setVisible(reading);
-        feed.setManaged(reading);
+        feedList.setVisible(reading);
+        feedList.setManaged(reading);
         editor.setVisible(!reading);
         editor.setManaged(!reading);
         wordCount.setVisible(!reading);
     }
 
-    /**
-     * Renders every entry that survives the current search, newest first — the
-     * diary read back as one markdown document. Each date links back to its day.
-     */
-    private void renderFeed() {
-        StringBuilder body = new StringBuilder();
-        // ponytail: one document holding every entry, no virtualisation. Page it
-        // by month if a few thousand entries ever make loading it sluggish.
-        for (DailyReflection entry : matches) {
-            body.append("<article><h2><a href=\"#\" onclick=\"studysync.open('")
-                    .append(entry.getDate())
-                    .append("'); return false;\">")
-                    .append(describe(entry.getDate()))
-                    .append("</a></h2>")
-                    .append(Markdown.toHtml(entry.getReflectionText()))
-                    .append("</article><hr>");
-        }
-        if (body.isEmpty()) {
-            body.append("<p class=\"empty\">")
-                    .append(searchField.getText() == null || searchField.getText().isBlank()
-                            ? "Nothing written yet — switch to Write and start today's entry."
-                            : "No entries match that search.")
-                    .append("</p>");
-        }
-        feed.getEngine().loadContent(Markdown.page(body.toString()));
+    private void updateFeedPlaceholder() {
+        boolean searching = searchField.getText() != null && !searchField.getText().isBlank();
+        feedPlaceholder.setText(searching
+                ? "No entries match that search."
+                : "Nothing written yet — switch to Write and start today's entry.");
     }
 
     /** Drops a markdown table skeleton in at the caret. */
@@ -421,12 +427,23 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
         if (target == null) {
             return;
         }
-        try {
-            Files.writeString(target.toPath(), endWithNewline(text));
-            report("Exported to " + target.getName(), TaskStyleUtils.COLOR_SUCCESS);
-        } catch (IOException ex) {
-            report("Export failed: " + ex.getMessage(), TaskStyleUtils.COLOR_DANGER);
-        }
+        Path destination = target.toPath();
+        String payload = endWithNewline(text);
+        report("Exporting…", TaskStyleUtils.COLOR_MUTED);
+        CompletableFuture.runAsync(() -> {
+            try {
+                Files.writeString(destination, payload);
+            } catch (IOException ex) {
+                throw new java.io.UncheckedIOException(ex);
+            }
+        }, backgroundExecutor).whenComplete((ignored, error) -> Platform.runLater(() -> {
+            if (error != null) {
+                Throwable cause = error.getCause() != null ? error.getCause() : error;
+                report("Export failed: " + cause.getMessage(), TaskStyleUtils.COLOR_DANGER);
+            } else {
+                report("Exported to " + target.getName(), TaskStyleUtils.COLOR_SUCCESS);
+            }
+        }));
     }
 
     /**
@@ -458,17 +475,43 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
             return;
         }
 
+        exportAllToFolder(exportable, folder.toPath());
+    }
+
+    void exportAllToFolder(List<DailyReflection> exportable, Path targetFolder) {
+        report("Exporting " + exportable.size() + " entries…", TaskStyleUtils.COLOR_MUTED);
+        CompletableFuture.supplyAsync(() -> writeExportFiles(exportable, targetFolder), backgroundExecutor)
+                .whenComplete((result, error) -> Platform.runLater(() -> {
+                    if (error != null) {
+                        Throwable cause = error.getCause() != null ? error.getCause() : error;
+                        report("Export failed: " + cause.getMessage(), TaskStyleUtils.COLOR_DANGER);
+                    } else if (result.errorMessage() != null) {
+                        report("Stopped after " + result.written() + " entries: " + result.errorMessage(),
+                                TaskStyleUtils.COLOR_DANGER);
+                    } else {
+                        String folderName = targetFolder.getFileName() != null
+                                ? targetFolder.getFileName().toString() : targetFolder.toString();
+                        report("Exported " + result.written() + " entries to " + folderName,
+                                TaskStyleUtils.COLOR_SUCCESS);
+                    }
+                }));
+    }
+
+    private record ExportResult(int written, String errorMessage) {
+    }
+
+    private static ExportResult writeExportFiles(List<DailyReflection> exportable, Path folder) {
         int written = 0;
         try {
             for (DailyReflection entry : exportable) {
-                Path file = folder.toPath().resolve(entry.getDate() + ".md");
+                Path file = folder.resolve(entry.getDate() + ".md");
                 String text = entry.getReflectionText() == null ? "" : entry.getReflectionText();
                 Files.writeString(file, endWithNewline(text));
                 written++;
             }
-            report("Exported " + written + " entries to " + folder.getName(), TaskStyleUtils.COLOR_SUCCESS);
+            return new ExportResult(written, null);
         } catch (IOException ex) {
-            report("Stopped after " + written + " entries: " + ex.getMessage(), TaskStyleUtils.COLOR_DANGER);
+            return new ExportResult(written, ex.getMessage());
         }
     }
 
@@ -505,8 +548,8 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
             return (text != null && text.toLowerCase(Locale.ROOT).contains(needle))
                     || entry.getDate().format(LIST_FORMAT).toLowerCase(Locale.ROOT).contains(needle);
         });
+        updateFeedPlaceholder();
         syncSelection();
-        if (feed.isVisible()) renderFeed();
     }
 
     /** Highlights the open day in the list without re-triggering navigation. */
@@ -540,11 +583,12 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
         // Midnight rollover: keep "Today"/"Yesterday" labels honest.
         dateHeader.setText(describe(openDate));
         entryList.refresh();
+        feedList.refresh();
     }
 
     @Override
     public void updateDisplay() {
-        reloadEntries();
+        reloadEntriesAsync();
         if (editor.getText() != null && editor.getText().trim().equals(savedText.trim())) {
             open(openDate);
         }
@@ -560,20 +604,55 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
         return this;
     }
 
-    /**
-     * Exposed to the rendered diary page as {@code window.studysync}, so a date
-     * in the thread opens that day in the editor. Must stay public for the
-     * WebView bridge to reach it.
-     */
-    public final class DiaryBridge {
-        /** @param isoDate the entry's date, as {@code YYYY-MM-DD} */
-        public void open(String isoDate) {
-            Platform.runLater(() -> goTo(LocalDate.parse(isoDate)));
+    /** Virtualized native Markdown cell for Read mode; clicking the date jumps to Write mode. */
+    private final class FeedCell extends ListCell<DailyReflection> {
+        private final Hyperlink dateLink = new Hyperlink();
+        private final MarkdownView markdownView = new MarkdownView(onOpenLink, true);
+        private final VBox container = new VBox(6, dateLink, markdownView);
+        private LocalDate currentDate;
+
+        FeedCell() {
+            dateLink.getStyleClass().add("md-date-link");
+            TaskStyleUtils.fontBold(dateLink, 14);
+            dateLink.setOnAction(e -> {
+                if (currentDate != null) {
+                    goTo(currentDate);
+                }
+            });
+            container.getStyleClass().add("md-feed-entry");
+            container.setMinWidth(0);
+            container.prefWidthProperty().bind(feedList.widthProperty().subtract(28));
+            setContentDisplay(javafx.scene.control.ContentDisplay.GRAPHIC_ONLY);
+        }
+
+        @Override
+        protected void updateItem(DailyReflection entry, boolean empty) {
+            super.updateItem(entry, empty);
+            if (empty || entry == null) {
+                currentDate = null;
+                setGraphic(null);
+                return;
+            }
+            currentDate = entry.getDate();
+            dateLink.setText(describe(entry.getDate()));
+            markdownView.setMarkdown(entry.getReflectionText());
+            setGraphic(container);
         }
     }
 
-    /** Date line plus a one-line preview, so the list reads like a diary index. */
+    /** Date line plus a one-line preview, reusing its nodes across cell recycling. */
     private final class EntryCell extends ListCell<DailyReflection> {
+        private final Label date = new Label();
+        private final Label preview = new Label();
+        private final VBox box = new VBox(2, date, preview);
+
+        EntryCell() {
+            TaskStyleUtils.fontSemiBold(date, 12);
+            TaskStyleUtils.fontNormal(preview, 11);
+            preview.getStyleClass().add("cell-muted"); // stays readable when the row is selected
+            box.setPadding(new Insets(4, 0, 4, 0));
+        }
+
         @Override
         protected void updateItem(DailyReflection entry, boolean empty) {
             super.updateItem(entry, empty);
@@ -582,17 +661,9 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
                 setGraphic(null);
                 return;
             }
-
-            Label date = new Label(entry.getDate().format(LIST_FORMAT) + relativeSuffix(entry.getDate()));
-            TaskStyleUtils.fontSemiBold(date, 12);
-
+            date.setText(entry.getDate().format(LIST_FORMAT) + relativeSuffix(entry.getDate()));
             String text = Markdown.previewLine(entry.getReflectionText());
-            Label preview = new Label(text.length() > 70 ? text.substring(0, 70) + "…" : text);
-            TaskStyleUtils.fontNormal(preview, 11);
-            preview.getStyleClass().add("cell-muted"); // stays readable when the row is selected
-
-            VBox box = new VBox(2, date, preview);
-            box.setPadding(new Insets(4, 0, 4, 0));
+            preview.setText(text.length() > 70 ? text.substring(0, 70) + "…" : text);
             setText(null);
             setGraphic(box);
         }

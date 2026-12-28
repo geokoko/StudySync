@@ -298,6 +298,81 @@ class ScoringServiceTest {
                 StudyGoal.findAllByDate(today.minusDays(1)).getFirst().getAttemptOutcome());
     }
 
+    @Test
+    void scoreByDateMatchesScoreForDateAcrossSessionsGoalsTasksAndOffDays() {
+        LocalDate day0 = today.minusDays(4);
+        LocalDate day1 = today.minusDays(3);
+        LocalDate day2 = today.minusDays(2);
+        LocalDate day3 = today.minusDays(1);
+
+        session(day0, 60, 4);
+        achievedGoal("Day 0 goal", day0);
+        Task rescheduledLeaf = completedTask("leaf-day0", day0.plusDays(1), day0);
+        reschedule(rescheduledLeaf.getId(), day0, day0.plusDays(1));
+        Task parent = completedTask("parent-day0", day0, day0);
+        Task child = completedTask("child-day0", day0, day0);
+        child.setParentId(parent.getId());
+        child.save();
+
+        // Off day still reports its own per-day figures in both scoreForDate and scoreByDate.
+        studyService.markOffDay(day1, "Holiday");
+        session(day1, 45, 3);
+
+        StudyGoal missed = new StudyGoal("Day 2 missed");
+        missed.setDate(day2);
+        missed.setFailed(true);
+        missed.save();
+        StudyGoal dropped = new StudyGoal("Day 2 dropped");
+        dropped.setDate(day2);
+        dropped.save();
+        assertTrue(studyService.dropGoal(dropped.getId(), "Skipped"));
+        Task lateTask = completedTask("late-day2", day2.minusDays(2), day2);
+        reschedule(lateTask.getId(), day2.minusDays(4), day2.minusDays(2));
+        reschedule(lateTask.getId(), day2.minusDays(3), day2.minusDays(2));
+
+        // day3 intentionally empty.
+
+        session(today, 90, 5);
+        achievedGoal("Today achieved", today);
+        StudyGoal pending = new StudyGoal("Today pending");
+        pending.setDate(today);
+        pending.save();
+
+        var batched = scoringService.scoreByDate(day0, today);
+        assertEquals(5, batched.size());
+        for (LocalDate date = day0; !date.isAfter(today); date = date.plusDays(1)) {
+            assertEquals(scoringService.scoreForDate(date), batched.get(date),
+                    "Batched breakdown diverged from scoreForDate on " + date);
+        }
+        assertTrue(scoringService.scoreByDate(today, day0).isEmpty());
+    }
+
+    @Test
+    void loadProfileSnapshotMatchesWindowScoreStreakAndReturnsRecentSessions() {
+        session(today, 60, 4);
+        studyService.markOffDay(today.minusDays(1), "Break");
+        session(today.minusDays(2), 90, 5);
+        // Outside the 30-day window but inside the 90-day lookback for recentSessionsByDate.
+        session(today.minusDays(40), 45, 3);
+
+        achievedGoal("In window goal", today.minusDays(5));
+        achievedGoal("Out of window goal", today.minusDays(35));
+        completedTask("in-window-task", today.minusDays(3), today.minusDays(4));
+        completedTask("out-of-window-task", today.minusDays(40), today.minusDays(40));
+
+        ScoringService.ProfileSnapshot snapshot = scoringService.loadProfileSnapshot(30);
+
+        assertEquals(scoringService.scoreForWindow(30), snapshot.score());
+        assertEquals(scoringService.getStudyStreak(), snapshot.streak());
+        assertEquals(2, snapshot.streak());
+        assertEquals(1, snapshot.score().goalsAchieved());
+        assertEquals(15, snapshot.score().goalPoints());
+        assertEquals(1, snapshot.score().tasksCompleted());
+        assertEquals(1, snapshot.recentSessionsByDate().get(today).size());
+        assertEquals(1, snapshot.recentSessionsByDate().get(today.minusDays(2)).size());
+        assertEquals(1, snapshot.recentSessionsByDate().get(today.minusDays(40)).size());
+    }
+
     private void session(LocalDate date, int minutes, int focus) {
         StudySession session = new StudySession();
         session.setDate(date);

@@ -9,7 +9,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -89,6 +91,56 @@ public class ScoringService {
     }
 
     /**
+     * Score for every calendar day in {@code [from, to]} in a single batched pass,
+     * producing identical per-day figures to {@link #scoreForDate(LocalDate)} without
+     * issuing per-day SQL queries.
+     */
+    public Map<LocalDate, ScoreBreakdown> scoreByDate(LocalDate from, LocalDate to) {
+        if (from == null || to == null || from.isAfter(to)) {
+            return Map.of();
+        }
+        return scoreByDate(from, to, studyService.getGoalsInRange(from, to));
+    }
+
+    /**
+     * Batched per-day scoring reusing goal attempts already fetched for {@code [from, to]}.
+     */
+    public Map<LocalDate, ScoreBreakdown> scoreByDate(LocalDate from, LocalDate to, List<StudyGoal> rangeGoals) {
+        if (from == null || to == null || from.isAfter(to)) {
+            return Map.of();
+        }
+        if (!from.isAfter(dateTimeService.getCurrentDate())) {
+            studyService.ensureOverdueAttemptsProcessed();
+        }
+        List<StudyGoal> goals = rangeGoals != null ? rangeGoals : List.of();
+        Map<LocalDate, List<StudyGoal>> goalsByDate = goals.stream()
+                .filter(goal -> goal.getDate() != null)
+                .collect(Collectors.groupingBy(StudyGoal::getDate));
+        Map<LocalDate, List<StudySession>> sessionsByDate = StudySession.findInDateRange(from, to).stream()
+                .filter(session -> session.getDate() != null)
+                .collect(Collectors.groupingBy(StudySession::getDate));
+        Set<String> parentIds = Task.findParentIds();
+        List<Task> completedLeafTasks = Task.findCompletedBetween(from, to).stream()
+                .filter(task -> task.getCompletedAt() != null && !parentIds.contains(task.getId()))
+                .toList();
+        Map<LocalDate, List<Task>> tasksByDate = completedLeafTasks.stream()
+                .collect(Collectors.groupingBy(Task::getCompletedAt));
+        Map<String, Integer> reschedules = TaskReschedule.countByTaskIds(
+                completedLeafTasks.stream().map(Task::getId).collect(Collectors.toSet()));
+
+        Map<LocalDate, ScoreBreakdown> result = new LinkedHashMap<>();
+        for (LocalDate date = from; !date.isAfter(to); date = date.plusDays(1)) {
+            result.put(date, computeBreakdown(
+                    sessionsByDate.getOrDefault(date, List.of()),
+                    goalsByDate.getOrDefault(date, List.of()),
+                    tasksByDate.getOrDefault(date, List.of()),
+                    reschedules,
+                    1));
+        }
+        return result;
+    }
+
+    /**
      * Score for the last {@code days} days, excluding days marked off.
      *
      * @param days size of the window
@@ -104,13 +156,69 @@ public class ScoringService {
         List<LocalDate> dates = windowDates(days).stream()
                 .filter(date -> !offDays.contains(date))
                 .toList();
+        if (dates.isEmpty()) {
+            return ScoreBreakdown.empty(0);
+        }
         Set<LocalDate> scored = new HashSet<>(dates);
 
-        List<StudyGoal> goals = StudyGoal.findAll().stream()
+        List<StudyGoal> goals = StudyGoal.findAllInRange(dates.getFirst(), dates.getLast()).stream()
                 .filter(goal -> scored.contains(goal.getDate()))
                 .toList();
 
         return score(dates, goals, dates.size());
+    }
+
+    /** Batched snapshot backing the Profile window's 30-day score, streak, and charts. */
+    public record ProfileSnapshot(
+            ScoreBreakdown score,
+            int streak,
+            Map<LocalDate, List<StudySession>> recentSessionsByDate) {
+    }
+
+    /**
+     * Loads the Profile window's analytics in a single batched pass instead of
+     * issuing overlapping 30-day, 90-day, 14-day, and 7-day queries.
+     */
+    public ProfileSnapshot loadProfileSnapshot(int windowDays) {
+        studyService.ensureOverdueAttemptsProcessed();
+
+        LocalDate today = dateTimeService.getCurrentDate();
+        int effectiveWindow = Math.max(windowDays, 1);
+        Set<LocalDate> offDays = OffDay.findAllDates();
+        int sessionLookback = Math.max(STREAK_WINDOW_DAYS, effectiveWindow);
+        LocalDate sessionFrom = today.minusDays(sessionLookback - 1L);
+        List<StudySession> recentSessions = StudySession.findInDateRange(sessionFrom, today);
+        Map<LocalDate, List<StudySession>> sessionsByDate = recentSessions.stream()
+                .filter(session -> session.getDate() != null)
+                .collect(Collectors.groupingBy(StudySession::getDate, HashMap::new, Collectors.toList()));
+
+        List<LocalDate> scoredDates = windowDates(effectiveWindow).stream()
+                .filter(date -> !offDays.contains(date))
+                .toList();
+        ScoreBreakdown breakdown;
+        if (scoredDates.isEmpty()) {
+            breakdown = ScoreBreakdown.empty(0);
+        } else {
+            Set<LocalDate> dateSet = new HashSet<>(scoredDates);
+            LocalDate from = scoredDates.getFirst();
+            LocalDate to = scoredDates.getLast();
+            List<StudyGoal> goals = StudyGoal.findAllInRange(from, to).stream()
+                    .filter(goal -> dateSet.contains(goal.getDate()))
+                    .toList();
+            List<StudySession> windowSessions = recentSessions.stream()
+                    .filter(session -> dateSet.contains(session.getDate()))
+                    .toList();
+            Set<String> parentIds = Task.findParentIds();
+            List<Task> completedTasks = Task.findCompletedBetween(from, to).stream()
+                    .filter(task -> dateSet.contains(task.getCompletedAt()) && !parentIds.contains(task.getId()))
+                    .toList();
+            Map<String, Integer> reschedules = TaskReschedule.countByTaskIds(
+                    completedTasks.stream().map(Task::getId).collect(Collectors.toSet()));
+            breakdown = computeBreakdown(windowSessions, goals, completedTasks, reschedules, scoredDates.size());
+        }
+
+        int streak = computeStudyStreak(sessionsByDate, offDays, today);
+        return new ProfileSnapshot(breakdown, streak, sessionsByDate);
     }
 
     /** The {@code days} calendar days ending today, off days included. */
@@ -130,8 +238,13 @@ public class ScoringService {
         Map<LocalDate, List<StudySession>> sessionsByDate = studyService
                 .getSessionsGroupedByDate(STREAK_WINDOW_DAYS);
         Set<LocalDate> offDays = OffDay.findAllDates();
+        return computeStudyStreak(sessionsByDate, offDays, dateTimeService.getCurrentDate());
+    }
+
+    private int computeStudyStreak(Map<LocalDate, List<StudySession>> sessionsByDate,
+                                   Set<LocalDate> offDays, LocalDate today) {
         int streak = 0;
-        LocalDate date = dateTimeService.getCurrentDate();
+        LocalDate date = today;
 
         for (int i = 0; i < STREAK_WINDOW_DAYS; i++) {
             if (!offDays.contains(date)) {
@@ -156,6 +269,11 @@ public class ScoringService {
      */
     public static int taskPoints(Task task, int rescheduleCount) {
         if (!Task.findSubtasks(task.getId()).isEmpty()) return 0;
+        return leafTaskPoints(task, rescheduleCount);
+    }
+
+    /** Same formula as {@link #taskPoints(Task, int)} once callers have already excluded parent tasks. */
+    private static int leafTaskPoints(Task task, int rescheduleCount) {
         return task.completedOnTime()
                 .map(onTime -> Math.max(TASK_MIN_POINTS,
                         (onTime ? TASK_ON_TIME_POINTS : TASK_LATE_PENALTY)
@@ -183,7 +301,15 @@ public class ScoringService {
         List<Task> completedTasks = Task.findCompletedBetween(from, to).stream()
                 .filter(task -> dateSet.contains(task.getCompletedAt()) && !parentIds.contains(task.getId()))
                 .toList();
+        Map<String, Integer> reschedules = TaskReschedule.countByTaskIds(
+                completedTasks.stream().map(Task::getId).collect(Collectors.toSet()));
 
+        return computeBreakdown(studySessions, goals, completedTasks, reschedules, scoringDays);
+    }
+
+    private ScoreBreakdown computeBreakdown(List<StudySession> studySessions, List<StudyGoal> goals,
+                                            List<Task> completedLeafTasks, Map<String, Integer> reschedules,
+                                            int scoringDays) {
         int sessionPoints = studySessions.stream().mapToInt(StudySession::getPointsEarned).sum();
 
         int goalsAchieved = (int) goals.stream().filter(StudyGoal::isAchieved).count();
@@ -191,10 +317,8 @@ public class ScoringService {
         int goalsDropped = (int) goals.stream().filter(StudyGoal::isDroppedAttempt).count();
         int goalPoints = goalsAchieved * GOAL_ACHIEVED_POINTS;
 
-        Map<String, Integer> reschedules = TaskReschedule.countByTaskIds(
-                completedTasks.stream().map(Task::getId).collect(Collectors.toSet()));
-        int taskPoints = completedTasks.stream()
-                .mapToInt(task -> taskPoints(task, reschedules.getOrDefault(task.getId(), 0)))
+        int taskPoints = completedLeafTasks.stream()
+                .mapToInt(task -> leafTaskPoints(task, reschedules.getOrDefault(task.getId(), 0)))
                 .sum();
 
         int minutes = studySessions.stream().mapToInt(StudySession::getDurationMinutes).sum();
@@ -217,7 +341,7 @@ public class ScoringService {
                 goalsMissed,
                 goalsDropped,
                 goals.size() - goalsDropped,
-                completedTasks.size(),
+                completedLeafTasks.size(),
                 scoringDays);
     }
 

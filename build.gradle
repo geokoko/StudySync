@@ -35,8 +35,6 @@ dependencies {
     
     // JavaFX dependencies
     implementation "org.openjfx:javafx-controls:${javafxVersion}"
-    implementation "org.openjfx:javafx-fxml:${javafxVersion}"
-    implementation "org.openjfx:javafx-web:${javafxVersion}"
     
     // Jackson for JSON annotations used in entities
     implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310'
@@ -60,7 +58,7 @@ dependencies {
 javafx {
     version = javafxVersion
     // Usually you declare whichever modules you use:
-    modules = ['javafx.controls', 'javafx.fxml', 'javafx.web']
+    modules = ['javafx.controls']
 }
 
 java {

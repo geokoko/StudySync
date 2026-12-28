@@ -69,7 +69,10 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
     private Label sessionsTitle;
     private final Label plannerError = new Label();
     private Map<String, Task> tasksById = Map.of();
+    private Map<String, StudyGoal> displayDateGoalsById = Map.of();
     private Map<String, PlannerAgenda.Entry> planningEntries = Map.of();
+    private String lastSessionTimerText;
+    private Boolean lastSessionTimerActive;
     private final List<Button> goalSessionButtons = new ArrayList<>();
     private static final DataFormat PLAN_DRAG = new DataFormat("application/x-studysync-planner-entry");
     private static final PseudoClass DROP = PseudoClass.getPseudoClass("drop");
@@ -96,6 +99,13 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
     public StudyPlannerPanel(StudyService studyService, DateTimeService dateTimeService,
                              TaskService taskService,
                              Consumer<Node> showModal, Runnable closeModal) {
+        this(studyService, dateTimeService, taskService, showModal, closeModal, true);
+    }
+
+    public StudyPlannerPanel(StudyService studyService, DateTimeService dateTimeService,
+                             TaskService taskService,
+                             Consumer<Node> showModal, Runnable closeModal,
+                             boolean loadImmediately) {
         this.studyService = studyService;
         this.dateTimeService = dateTimeService;
         this.taskService = taskService;
@@ -117,7 +127,9 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         initializeComponents(mainContent);
 
         dateTimeService.addDateChangeListener(this::onDateChanged);
-        updateDisplay();
+        if (loadImmediately) {
+            updateDisplay();
+        }
     }
 
     // ──────────────────────────────────────────────
@@ -379,6 +391,8 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         tasksById = new LinkedHashMap<>();
         taskService.getTasks().forEach(task -> tasksById.putIfAbsent(task.getId(), task));
         displayDateAttempts = getAllAttemptsForDisplayDate();
+        displayDateGoalsById = new LinkedHashMap<>();
+        displayDateAttempts.forEach(goal -> displayDateGoalsById.putIfAbsent(goal.getId(), goal));
         updateAttemptOverview();
         goalsTitle.setText(displayDate.equals(dateTimeService.getCurrentDate()) ? "Today's Goals" : "Goals");
         goalsContainer.getChildren().clear();
@@ -1242,7 +1256,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         Label headerLabel = new Label("Edit goal");
         TaskStyleUtils.fontBold(headerLabel, 16);
         StudyGoal currentGoal = StudyGoal.findById(goal.getId()).orElse(goal);
-        GoalEditFields fields = new GoalEditFields(currentGoal, displayDate);
+        GoalEditFields fields = new GoalEditFields(currentGoal, displayDate, dateTimeService.getCurrentDate());
 
         Button saveBtn = new Button("Save");
         saveBtn.getStyleClass().add("btn-primary");
@@ -1388,7 +1402,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
 
         btnRow.getChildren().addAll(detailsBtn, deleteBtn);
         card.getChildren().addAll(timeLabel, durationLabel, focusLabel, pointsLabel, btnRow);
-        Label linkLabel = TaskStyleUtils.sessionLinkLabel(session);
+        Label linkLabel = TaskStyleUtils.sessionLinkLabel(session, displayDateGoalsById, tasksById);
         if (linkLabel != null) {
             card.getChildren().add(card.getChildren().size() - 1, linkLabel);
         }
@@ -1523,7 +1537,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         btnRow.setAlignment(Pos.CENTER_RIGHT);
 
         card.getChildren().addAll(statusLabel, timeLabel, durationLabel, btnRow);
-        Label linkLabel = TaskStyleUtils.sessionLinkLabel(session);
+        Label linkLabel = TaskStyleUtils.sessionLinkLabel(session, displayDateGoalsById, tasksById);
         if (linkLabel != null) {
             card.getChildren().add(card.getChildren().size() - 1, linkLabel);
         }
@@ -1973,17 +1987,25 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         if (sessionStatusLabel == null) {
             return;
         }
-        if (currentSession != null && currentSession.isActive()) {
+        boolean active = currentSession != null && currentSession.isActive();
+        String text;
+        if (active) {
             currentSession.updateRealTimeProgress();
             int elapsed = currentSession.getCurrentElapsedMinutes();
             int h = elapsed / 60, m = elapsed % 60;
-            sessionStatusLabel.setText(h > 0
+            text = h > 0
                     ? String.format("⌚ Session running: %dh %02dm", h, m)
-                    : String.format("⌚ Session running: %dm", m));
-            TaskStyleUtils.textColor(sessionStatusLabel, "#27ae60");
+                    : String.format("⌚ Session running: %dm", m);
         } else {
-            sessionStatusLabel.setText("No active session");
-            TaskStyleUtils.textColor(sessionStatusLabel, null);
+            text = "No active session";
+        }
+        if (!text.equals(lastSessionTimerText)) {
+            sessionStatusLabel.setText(text);
+            lastSessionTimerText = text;
+        }
+        if (!Boolean.valueOf(active).equals(lastSessionTimerActive)) {
+            TaskStyleUtils.textColor(sessionStatusLabel, active ? "#27ae60" : null);
+            lastSessionTimerActive = active;
         }
     }
 
@@ -2010,10 +2032,20 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         sessionLinkLabel.setVisible(hasActiveSession);
         sessionLinkLabel.setManaged(hasActiveSession);
         if (hasActiveSession) {
-            String goal = currentSession.getGoalId() == null ? null
-                    : StudyGoal.findById(currentSession.getGoalId()).map(StudyGoal::getDescription).orElse(null);
-            String task = currentSession.getTaskId() == null ? null
-                    : Task.findById(currentSession.getTaskId()).map(this::taskTitle).orElse(null);
+            String goalId = currentSession.getGoalId();
+            String goal = null;
+            if (goalId != null) {
+                StudyGoal cached = displayDateGoalsById.get(goalId);
+                goal = cached != null ? cached.getDescription()
+                        : StudyGoal.findById(goalId).map(StudyGoal::getDescription).orElse(null);
+            }
+            String taskId = currentSession.getTaskId();
+            String task = null;
+            if (taskId != null) {
+                Task cachedTask = tasksById.get(taskId);
+                task = cachedTask != null ? taskTitle(cachedTask)
+                        : Task.findById(taskId).map(this::taskTitle).orElse(null);
+            }
             String link = task != null && goal != null ? task + " · " + goal
                     : task != null ? task : goal != null ? goal : "Unlinked session";
             sessionLinkLabel.setText(link.replaceAll("\\s+", " "));
@@ -2090,8 +2122,6 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
                 DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy")));
 
         updateTasksDisplay();
-        // After the tasks are loaded: the session bar names the session's task.
-        syncSessionControls();
         updateSessionsDisplay();
         updateProgress();
 

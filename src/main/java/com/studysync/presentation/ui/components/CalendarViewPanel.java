@@ -1,5 +1,6 @@
 package com.studysync.presentation.ui.components;
 
+import com.studysync.domain.service.DateTimeService;
 import com.studysync.domain.service.StudyService;
 import com.studysync.domain.service.TaskService;
 import com.studysync.domain.service.ScoreBreakdown;
@@ -9,6 +10,7 @@ import com.studysync.domain.entity.StudySession;
 import com.studysync.domain.entity.Task;
 import com.studysync.domain.entity.DailyReflection;
 import com.studysync.domain.entity.OffDay;
+import com.studysync.presentation.ui.UiExecutor;
 import com.studysync.presentation.ui.components.CalendarAgenda.Entry;
 import com.studysync.presentation.ui.components.CalendarAgenda.TaskLine;
 import com.studysync.presentation.ui.components.CalendarAgenda.Kind;
@@ -44,6 +46,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.stream.Collectors;
 
 /**
  * Month or week calendar that names what is planned on each day and, for past
@@ -59,9 +64,12 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     private final StudyService studyService;
     private final TaskService taskService;
     private final ScoringService scoringService;
+    private final DateTimeService dateTimeService;
+    private final Executor backgroundExecutor;
 
     // UI Components
     private final Label periodLabel = new Label();
+    private final Label loadingLabel = new Label("Loading…");
     private final GridPane calendarGrid = new GridPane();
     private final VBox dayPanel = new VBox(16);
     private final VBox toPlanList = new VBox(6);
@@ -73,6 +81,8 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     /** Any day inside the visible month or week. */
     private LocalDate anchor;
     private LocalDate selectedDate;
+    /** Monotonic fence for off-FX-thread range loads; stale results are discarded on arrival. */
+    private int loadGeneration;
 
     // What the visible period was drawn from, kept so selecting a day does
     // not re-query the whole month.
@@ -105,10 +115,18 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
 
     public CalendarViewPanel(StudyService studyService, TaskService taskService,
                              ScoringService scoringService) {
+        this(studyService, taskService, scoringService, new DateTimeService(), UiExecutor.shared(), true);
+    }
+
+    public CalendarViewPanel(StudyService studyService, TaskService taskService,
+                             ScoringService scoringService, DateTimeService dateTimeService,
+                             Executor backgroundExecutor, boolean loadImmediately) {
         this.studyService = studyService;
         this.taskService = taskService;
         this.scoringService = scoringService;
-        this.anchor = LocalDate.now();
+        this.dateTimeService = dateTimeService != null ? dateTimeService : new DateTimeService();
+        this.backgroundExecutor = backgroundExecutor != null ? backgroundExecutor : UiExecutor.shared();
+        this.anchor = today();
         this.selectedDate = anchor;
 
         getStyleClass().add("panel-bg-alt");
@@ -127,7 +145,13 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         SplitPane.setResizableWithParent(side, false);
         setCenter(split);
 
-        updateDisplay();
+        if (loadImmediately) {
+            updateDisplay();
+        }
+    }
+
+    private LocalDate today() {
+        return dateTimeService.getCurrentDate();
     }
 
     private static DataFormat dataFormat(String mimeType) {
@@ -149,7 +173,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         Button todayBtn = new Button("Today");
         todayBtn.getStyleClass().addAll("btn-success", "btn-small");
         todayBtn.setOnAction(e -> {
-            anchor = LocalDate.now();
+            anchor = today();
             selectedDate = anchor;
             refresh();
         });
@@ -162,6 +186,11 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
 
         TaskStyleUtils.fontBold(periodLabel, 22);
         HBox.setMargin(periodLabel, new Insets(0, 0, 0, 8));
+
+        TaskStyleUtils.fontItalic(loadingLabel, 12);
+        TaskStyleUtils.textColor(loadingLabel, TaskStyleUtils.COLOR_MUTED);
+        loadingLabel.setVisible(false);
+        loadingLabel.setManaged(false);
 
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
@@ -177,7 +206,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         monthBtn.setOnAction(e -> setViewMode(ViewMode.MONTH, monthBtn));
         weekBtn.setOnAction(e -> setViewMode(ViewMode.WEEK, weekBtn));
 
-        HBox toolbar = new HBox(6, prevBtn, todayBtn, nextBtn, periodLabel, spacer, monthBtn, weekBtn);
+        HBox toolbar = new HBox(6, prevBtn, todayBtn, nextBtn, periodLabel, loadingLabel, spacer, monthBtn, weekBtn);
         toolbar.setAlignment(Pos.CENTER_LEFT);
         return toolbar;
     }
@@ -282,8 +311,18 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     // RENDERING
     // ================================================================
 
+    private record RangeSnapshot(
+            LocalDate from,
+            LocalDate to,
+            LocalDate today,
+            List<Task> tasks,
+            Map<LocalDate, DayData> days,
+            Map<String, StudyGoal> movableGoals,
+            Set<String> plannedTaskIds) {
+    }
+
     private void refresh() {
-        LocalDate today = LocalDate.now();
+        LocalDate today = today();
         LocalDate from;
         LocalDate to;
         if (viewMode == ViewMode.MONTH) {
@@ -298,57 +337,87 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             periodLabel.setText(formatWeek(from, to));
         }
 
-        loadDays(from, to, today);
-        renderGrid(from, to, today);
-        showDay(selectedDate);
-        renderToPlan(today);
+        int generation = ++loadGeneration;
+        setLoading(true);
+        CompletableFuture.supplyAsync(() -> fetchRange(from, to, today), backgroundExecutor)
+                .whenComplete((snapshot, error) -> Platform.runLater(() -> {
+                    if (generation != loadGeneration) {
+                        return;
+                    }
+                    setLoading(false);
+                    if (error != null || snapshot == null) {
+                        logger.warn("Unable to load calendar {}..{}", from, to, error);
+                        return;
+                    }
+                    applyRangeSnapshot(snapshot);
+                }));
     }
 
-    private void loadDays(LocalDate from, LocalDate to, LocalDate today) {
-        visibleDays.clear();
-        movableGoals.clear();
-        tasksById.clear();
-        try {
-            List<Task> tasks = taskService.getTasks();
-            tasks.forEach(task -> tasksById.put(task.getId(), task));
-            Map<LocalDate, String> offDays = studyService.getOffDays(from, to);
-            Map<LocalDate, List<Entry>> agenda = CalendarAgenda.build(from, to, today, tasks,
-                    studyService.getGoalsInRange(from, to), taskService::isRecurringOccurrence);
+    private void setLoading(boolean loading) {
+        loadingLabel.setVisible(loading);
+        loadingLabel.setManaged(loading);
+    }
 
-            agenda.forEach((date, entries) -> {
-                visibleDays.put(date, new DayData(date, scoreFor(date, today), entries, offDays.get(date)));
-                entries.stream().filter(Entry::movable).forEach(e -> movableGoals.put(e.goal().getId(), e.goal()));
-            });
+    private RangeSnapshot fetchRange(LocalDate from, LocalDate to, LocalDate today) {
+        List<Task> tasks = taskService.getTasks();
+        Map<LocalDate, String> offDays = studyService.getOffDays(from, to);
+        List<StudyGoal> rangeGoals = studyService.getGoalsInRange(from, to);
+        Map<LocalDate, List<Entry>> agenda = CalendarAgenda.build(from, to, today, tasks,
+                rangeGoals, taskService::isRecurringOccurrence);
+
+        // Score all past/today days in the visible window in one batched pass; future days stay empty.
+        LocalDate scoreTo = to.isAfter(today) ? today : to;
+        Map<LocalDate, ScoreBreakdown> scores = from.isAfter(scoreTo)
+                ? Map.of()
+                : scoringService.scoreByDate(from, scoreTo, rangeGoals);
+
+        Map<LocalDate, DayData> loadedDays = new LinkedHashMap<>();
+        Map<String, StudyGoal> loadedMovable = new HashMap<>();
+        agenda.forEach((date, entries) -> {
+            ScoreBreakdown score = date.isAfter(today)
+                    ? ScoreBreakdown.empty(1)
+                    : scores.getOrDefault(date, ScoreBreakdown.empty(1));
+            loadedDays.put(date, new DayData(date, score, entries, offDays.get(date)));
+            entries.stream().filter(Entry::movable).forEach(e -> loadedMovable.put(e.goal().getId(), e.goal()));
+        });
+
+        Set<String> plannedTaskIds;
+        try {
+            plannedTaskIds = studyService.getTaskIdsWithPlannedGoals();
         } catch (Exception e) {
-            logger.warn("Unable to load calendar {}..{}", from, to, e);
+            logger.warn("Unable to load tasks still to plan", e);
+            plannedTaskIds = Set.of();
         }
+        return new RangeSnapshot(from, to, today, tasks, loadedDays, loadedMovable, plannedTaskIds);
+    }
+
+    private void applyRangeSnapshot(RangeSnapshot snapshot) {
+        visibleDays.clear();
+        visibleDays.putAll(snapshot.days());
+        movableGoals.clear();
+        movableGoals.putAll(snapshot.movableGoals());
+        tasksById.clear();
+        snapshot.tasks().forEach(task -> tasksById.put(task.getId(), task));
+
+        renderGrid(snapshot.from(), snapshot.to(), snapshot.today());
+        showDay(selectedDate);
+        renderToPlan(snapshot.today(), snapshot.plannedTaskIds());
     }
 
     /** A single day outside the visible period, e.g. a selection kept while paging. */
     private DayData loadDay(LocalDate date, LocalDate today) {
         try {
-            List<Entry> entries = CalendarAgenda.build(date, date, today, taskService.getTasks(),
-                    studyService.getGoalsForDate(date), taskService::isRecurringOccurrence).get(date);
-            return new DayData(date, scoreFor(date, today), entries, studyService.getOffDayLabel(date).orElse(null));
+            List<Task> tasks = !tasksById.isEmpty() ? List.copyOf(tasksById.values()) : taskService.getTasks();
+            List<StudyGoal> dayGoals = studyService.getGoalsForDate(date);
+            List<Entry> entries = CalendarAgenda.build(date, date, today, tasks,
+                    dayGoals, taskService::isRecurringOccurrence).get(date);
+            ScoreBreakdown score = date.isAfter(today)
+                    ? ScoreBreakdown.empty(1)
+                    : scoringService.scoreByDate(date, date, dayGoals).getOrDefault(date, ScoreBreakdown.empty(1));
+            return new DayData(date, score, entries, studyService.getOffDayLabel(date).orElse(null));
         } catch (Exception e) {
             logger.warn("Unable to load calendar day {}", date, e);
             return DayData.empty(date);
-        }
-    }
-
-    // Deliberately one score query per past day in view (up to 42) - the same
-    // order of magnitude as before, against an embedded database. If paging
-    // ever drags, the fix is a ScoringService.scoreForEachDate(range) that
-    // batches the way getGoalsInRange does. Future days have nothing to score.
-    private ScoreBreakdown scoreFor(LocalDate date, LocalDate today) {
-        if (date.isAfter(today)) {
-            return ScoreBreakdown.empty(1);
-        }
-        try {
-            return scoringService.scoreForDate(date);
-        } catch (Exception e) {
-            logger.warn("Unable to score {}", date, e);
-            return ScoreBreakdown.empty(1);
         }
     }
 
@@ -669,7 +738,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     }
 
     private boolean acceptsDrop(Dragboard dragboard, LocalDate date) {
-        if (date.isBefore(LocalDate.now())) {
+        if (date.isBefore(today())) {
             return false; // the grid was drawn before midnight
         }
         if (dragboard.hasContent(GOAL_DRAG)) {
@@ -693,23 +762,17 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     // TO PLAN
     // ================================================================
 
-    private void renderToPlan(LocalDate today) {
+    private void renderToPlan(LocalDate today, Set<String> plannedTaskIds) {
         toPlanList.getChildren().clear();
-        List<Task> unplanned = List.of();
-        try {
-            Set<String> planned = CalendarAgenda.withParents(studyService.getTaskIdsWithPlannedGoals(),
-                    tasksById.values());
-            // Recurring tasks are left out: their schedule already plans them.
-            unplanned = tasksById.values().stream()
-                    .filter(task -> CalendarAgenda.isActive(task.getStatus()))
-                    .filter(task -> !task.isRecurring() && !planned.contains(task.getId()))
-                    .sorted(Comparator.comparing((Task task) -> task.getDeadline() != null ? task.getDeadline() : LocalDate.MAX)
-                            .thenComparing(task -> task.getPriority() != null ? -task.getPriority().stars() : 0)
-                            .thenComparing(Task::getTitle, String.CASE_INSENSITIVE_ORDER))
-                    .toList();
-        } catch (Exception e) {
-            logger.warn("Unable to load tasks still to plan", e);
-        }
+        Set<String> planned = CalendarAgenda.withParents(plannedTaskIds, tasksById.values());
+        // Recurring tasks are left out: their schedule already plans them.
+        List<Task> unplanned = tasksById.values().stream()
+                .filter(task -> CalendarAgenda.isActive(task.getStatus()))
+                .filter(task -> !task.isRecurring() && !planned.contains(task.getId()))
+                .sorted(Comparator.comparing((Task task) -> task.getDeadline() != null ? task.getDeadline() : LocalDate.MAX)
+                        .thenComparing(task -> task.getPriority() != null ? -task.getPriority().stars() : 0)
+                        .thenComparing(Task::getTitle, String.CASE_INSENSITIVE_ORDER))
+                .toList();
 
         toPlanTab.setText("To plan (" + unplanned.size() + ")");
         if (unplanned.isEmpty()) {
@@ -782,7 +845,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     }
 
     private void showDay(LocalDate date) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = today();
         DayData day = visibleDays.containsKey(date) ? visibleDays.get(date) : loadDay(date, today);
         boolean loggable = !date.isAfter(today);
         dayPanel.getChildren().clear();
@@ -806,7 +869,11 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         }
 
         if (loggable) {
-            dayPanel.getChildren().addAll(createSessionsSection(date), createReflectionSection(date));
+            Map<String, StudyGoal> dayGoalsById = day.entries().stream()
+                    .map(Entry::goal)
+                    .filter(goal -> goal != null)
+                    .collect(Collectors.toMap(StudyGoal::getId, goal -> goal, (first, second) -> first));
+            dayPanel.getChildren().addAll(createSessionsSection(date, dayGoalsById), createReflectionSection(date));
             if (day.score().hasActivity()) {
                 TitledPane performance = new TitledPane("Points & insights", createPerformanceSection(day));
                 performance.setExpanded(false);
@@ -814,7 +881,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             }
         }
 
-        dayPanel.getChildren().add(createOffDaySection(date));
+        dayPanel.getChildren().add(createOffDaySection(day));
     }
 
     /** Wraps a label's text; without the min height a ScrollPane can cut it back to one line. */
@@ -873,7 +940,10 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             TaskStyleUtils.textColor(none, TaskStyleUtils.COLOR_MUTED);
             section.getChildren().add(none);
         } else {
-            goals.forEach(goal -> section.getChildren().add(createStudyGoalBox(goal)));
+            Map<String, Long> sessionCounts = StudySession.countByGoalIds(
+                    goals.stream().map(StudyGoal::getId).collect(Collectors.toSet()));
+            goals.forEach(goal -> section.getChildren().add(
+                    createStudyGoalBox(goal, sessionCounts.getOrDefault(goal.getId(), 0L))));
         }
         return section;
     }
@@ -1005,7 +1075,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         }
     }
 
-    private Node createSessionsSection(LocalDate date) {
+    private Node createSessionsSection(LocalDate date, Map<String, StudyGoal> dayGoalsById) {
         VBox section = new VBox(8, sectionTitle("Sessions", "▸"));
         List<StudySession> studySessions = studyService.getSessionsForDate(date);
         if (studySessions.isEmpty()) {
@@ -1015,7 +1085,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             section.getChildren().add(none);
             return section;
         }
-        studySessions.forEach(session -> section.getChildren().add(createStudySessionBox(session)));
+        studySessions.forEach(session -> section.getChildren().add(createStudySessionBox(session, dayGoalsById)));
         return section;
     }
 
@@ -1024,11 +1094,12 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
      * logged on it visible here, but takes it out of the global scores shown
      * in the profile panel.
      */
-    private VBox createOffDaySection(LocalDate date) {
+    private VBox createOffDaySection(DayData day) {
+        LocalDate date = day.date();
         VBox section = new VBox(10);
         section.setStyle("-fx-background-color: " + OFF_DAY_BG + "; -fx-background-radius: 10; -fx-padding: 16;");
 
-        String offDayLabel = studyService.getOffDayLabel(date).orElse(null);
+        String offDayLabel = day.offDayLabel();
         boolean isOffDay = offDayLabel != null;
 
         Label title = new Label(isOffDay ? "Off day: " + offDayLabel : "Off day / holiday");
@@ -1222,7 +1293,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         else return TaskStyleUtils.COLOR_DANGER;
     }
 
-    private VBox createStudyGoalBox(StudyGoal goal) {
+    private VBox createStudyGoalBox(StudyGoal goal, long linkedSessionCount) {
         VBox goalBox = new VBox(8);
         goalBox.setPadding(new Insets(12));
 
@@ -1289,7 +1360,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
 
         Task linkedTask = goal.getTaskId() != null ? tasksById.get(goal.getTaskId()) : null;
 
-        Label attemptLabel = new Label(formatGoalAttemptSummary(goal));
+        Label attemptLabel = new Label(formatGoalAttemptSummary(goal, linkedSessionCount));
         wrap(attemptLabel);
         TaskStyleUtils.fontNormal(attemptLabel, 11);
         TaskStyleUtils.textColor(attemptLabel, goal.getMissedAttemptCount() > 0 ? "#ff5722" : "#6c757d");
@@ -1321,7 +1392,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         editBtn.setOnAction(e -> showEditGoalDialog(goal));
         actionBox.getChildren().add(editBtn);
 
-        actionBox.getChildren().add(GoalActions.menu(goal, studyService, LocalDate.now(), this::refresh));
+        actionBox.getChildren().add(GoalActions.menu(goal, studyService, today(), this::refresh));
 
         // Delete button — permanent removal
         Button deleteBtn = new Button("Delete");
@@ -1360,7 +1431,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         dialog.setHeaderText("Edit goal planned for "
                 + goal.getDate().format(DateTimeFormatter.ofPattern("MMMM dd, yyyy")));
 
-        GoalEditFields fields = new GoalEditFields(goal, goal.getDate());
+        GoalEditFields fields = new GoalEditFields(goal, goal.getDate(), today());
         DialogPane pane = dialog.getDialogPane();
         pane.getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
         pane.setContent(fields.view());
@@ -1379,7 +1450,10 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     }
 
     static String formatGoalAttemptSummary(StudyGoal goal) {
-        long sessions = StudySession.countByGoalId(goal.getId());
+        return formatGoalAttemptSummary(goal, StudySession.countByGoalId(goal.getId()));
+    }
+
+    static String formatGoalAttemptSummary(StudyGoal goal, long sessions) {
         String summary = "Attempt " + goal.getAttemptNumber() + " planned for " + goal.getDate();
         if (sessions > 0) {
             summary += " | Goal: " + sessions + (sessions == 1 ? " linked session" : " linked sessions")
@@ -1391,7 +1465,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         return summary + TaskStyleUtils.criteriaProgress(goal.getCriteria());
     }
 
-    private VBox createStudySessionBox(StudySession session) {
+    private VBox createStudySessionBox(StudySession session, Map<String, StudyGoal> dayGoalsById) {
         VBox sessionBox = new VBox(8);
         sessionBox.setPadding(new Insets(12));
         sessionBox.setStyle("-fx-background-color: #f8f9ff; -fx-background-radius: 8; -fx-border-color: #3498db; -fx-border-radius: 8;");
@@ -1420,7 +1494,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         sessionBox.getChildren().addAll(timeLabel, focusLabel, pointsLabel);
 
         // What this session was working on
-        Label linkLabel = TaskStyleUtils.sessionLinkLabel(session);
+        Label linkLabel = TaskStyleUtils.sessionLinkLabel(session, dayGoalsById, tasksById);
         if (linkLabel != null) {
             sessionBox.getChildren().add(linkLabel);
         }
@@ -1469,7 +1543,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     private void showAddGoalDialog(LocalDate date, Task task) {
         Dialog<String> dialog = new Dialog<>();
         dialog.initOwner(this.getScene() != null ? this.getScene().getWindow() : null);
-        boolean isFutureDate = date.isAfter(LocalDate.now());
+        boolean isFutureDate = date.isAfter(today());
 
         dialog.setTitle(isFutureDate ? "Plan Goal" : "Add Goal");
         dialog.setHeaderText("Add a goal for " + date.format(DAY_TITLE));
@@ -1549,7 +1623,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         });
 
         dialog.showAndWait().ifPresent(goalDescription -> {
-            if (date.isBefore(LocalDate.now())) {
+            if (date.isBefore(today())) {
                 // The dialog was opened before midnight; goals are never planned into the past.
                 showError("Failed to add study goal", date + " has passed. Plan the goal for today or later.");
                 refresh();

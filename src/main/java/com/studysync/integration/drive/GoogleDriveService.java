@@ -1,8 +1,10 @@
 package com.studysync.integration.drive;
 
 import com.google.api.client.auth.oauth2.Credential;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import javax.sql.DataSource;
@@ -14,6 +16,10 @@ import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * High-level service exposed to the rest of the application for Google sign-in and Drive synchronization.
@@ -23,11 +29,22 @@ public class GoogleDriveService {
 
     private static final Logger logger = LoggerFactory.getLogger(GoogleDriveService.class);
     private static final long UPLOAD_FRESHNESS_TOLERANCE_MS = 5_000;
+    private static final long DEFAULT_CHECKPOINT_DEBOUNCE_MS = 1_500;
 
     private final GoogleDriveSettings settings;
     private final GoogleCredentialManager credentialManager;
     private final GoogleDriveGateway gateway;
     private final DataSource dataSource;
+    private final ScheduledExecutorService checkpointExecutor;
+    private final boolean ownsCheckpointExecutor;
+    private final long checkpointDebounceMs;
+    /** Guards pending debounced checkpoint scheduling; never held during disk I/O so UI callers never block. */
+    private final Object checkpointScheduleLock = new Object();
+    /** Serializes CHECKPOINT SYNC execution so background and synchronous flushes never overlap. */
+    private final Object checkpointExecutionLock = new Object();
+    private ScheduledFuture<?> pendingCheckpoint;
+    private long checkpointScheduleGeneration = 0L;
+    private boolean checkpointShutdown = false;
     private Credential activeCredential;
     private String cachedAccountEmail;
 
@@ -49,14 +66,42 @@ public class GoogleDriveService {
     private long localMutationGeneration = 0L;
     private final ThreadLocal<Integer> dirtyTrackingSuppressionDepth = ThreadLocal.withInitial(() -> 0);
 
+    @Autowired
     public GoogleDriveService(GoogleDriveSettings settings,
                               GoogleCredentialManager credentialManager,
                               GoogleDriveGateway gateway,
                               DataSource dataSource) {
+        this(settings, credentialManager, gateway, dataSource,
+                Executors.newSingleThreadScheduledExecutor(runnable -> {
+                    Thread thread = new Thread(runnable, "studysync-checkpoint");
+                    thread.setDaemon(true);
+                    return thread;
+                }), true, DEFAULT_CHECKPOINT_DEBOUNCE_MS);
+    }
+
+    GoogleDriveService(GoogleDriveSettings settings,
+                       GoogleCredentialManager credentialManager,
+                       GoogleDriveGateway gateway,
+                       DataSource dataSource,
+                       ScheduledExecutorService checkpointExecutor,
+                       long checkpointDebounceMs) {
+        this(settings, credentialManager, gateway, dataSource, checkpointExecutor, false, checkpointDebounceMs);
+    }
+
+    private GoogleDriveService(GoogleDriveSettings settings,
+                               GoogleCredentialManager credentialManager,
+                               GoogleDriveGateway gateway,
+                               DataSource dataSource,
+                               ScheduledExecutorService checkpointExecutor,
+                               boolean ownsCheckpointExecutor,
+                               long checkpointDebounceMs) {
         this.settings = settings;
         this.credentialManager = credentialManager;
         this.gateway = gateway;
         this.dataSource = dataSource;
+        this.checkpointExecutor = checkpointExecutor;
+        this.ownsCheckpointExecutor = ownsCheckpointExecutor;
+        this.checkpointDebounceMs = Math.max(0L, checkpointDebounceMs);
         restorePersistedDirtyState();
 
         if (settings != null && settings.isReady()) {
@@ -130,10 +175,60 @@ public class GoogleDriveService {
     }
 
     /**
+     * Coalesces background {@code CHECKPOINT SYNC} flushes after committed writes so rapid UI
+     * edits never block the JavaFX Application Thread on disk fsync. Synchronous callers
+     * ({@link #saveLocally()}, Drive uploads, app shutdown) cancel any pending run and flush immediately.
+     */
+    public void scheduleLocalCheckpoint(String operation) {
+        synchronized (checkpointScheduleLock) {
+            if (checkpointShutdown) {
+                return;
+            }
+            if (pendingCheckpoint != null) {
+                pendingCheckpoint.cancel(false);
+            }
+            long scheduledGeneration = ++checkpointScheduleGeneration;
+            pendingCheckpoint = checkpointExecutor.schedule(
+                    () -> runScheduledCheckpoint(operation, scheduledGeneration),
+                    checkpointDebounceMs, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private void runScheduledCheckpoint(String operation, long scheduledGeneration) {
+        synchronized (checkpointScheduleLock) {
+            if (checkpointShutdown || scheduledGeneration != checkpointScheduleGeneration) {
+                return;
+            }
+            pendingCheckpoint = null;
+        }
+        synchronized (checkpointExecutionLock) {
+            if (checkpointShutdown) {
+                return;
+            }
+            if (!executeCheckpointSync()) {
+                logger.warn("Background local checkpoint failed after {}", operation);
+            }
+        }
+    }
+
+    /**
      * Flushes all in-memory H2 data to the .mv.db file on disk and verifies
      * that the file looks fresh enough to contain the latest committed writes.
      */
     public boolean saveLocally() {
+        synchronized (checkpointScheduleLock) {
+            if (pendingCheckpoint != null) {
+                pendingCheckpoint.cancel(false);
+                pendingCheckpoint = null;
+            }
+            checkpointScheduleGeneration++;
+        }
+        synchronized (checkpointExecutionLock) {
+            return executeCheckpointSync();
+        }
+    }
+
+    private boolean executeCheckpointSync() {
         Path localPath = getLocalDatabasePath();
         FileState beforeState = readFileState(localPath);
 
@@ -162,6 +257,29 @@ public class GoogleDriveService {
                 afterState.exists(), afterState.sizeBytes(), afterState.lastModified(),
                 lastLocalMutationAt > 0 ? Instant.ofEpochMilli(lastLocalMutationAt) : null);
         return false;
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        synchronized (checkpointScheduleLock) {
+            checkpointShutdown = true;
+            if (pendingCheckpoint != null) {
+                pendingCheckpoint.cancel(false);
+                pendingCheckpoint = null;
+            }
+            checkpointScheduleGeneration++;
+        }
+        if (ownsCheckpointExecutor) {
+            checkpointExecutor.shutdown();
+            try {
+                if (!checkpointExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
+                    checkpointExecutor.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                checkpointExecutor.shutdownNow();
+            }
+        }
     }
 
     public synchronized boolean uploadDatabaseSnapshot() {

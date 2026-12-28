@@ -10,7 +10,11 @@ import org.slf4j.LoggerFactory;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.Duration;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -244,6 +248,32 @@ public class StudySession {
         Long count = jdbcTemplate.queryForObject(
             "SELECT COUNT(*) FROM study_sessions WHERE goal_id = ?", Long.class, goalId);
         return count != null ? count : 0;
+    }
+
+    /**
+     * Batched session counts for a set of goal IDs — one query instead of one per goal card.
+     * Goals with zero linked sessions are omitted from the returned map.
+     */
+    public static Map<String, Long> countByGoalIds(Collection<String> goalIds) {
+        if (jdbcTemplate == null || goalIds == null || goalIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> distinct = goalIds.stream()
+                .filter(id -> id != null && !id.isBlank())
+                .distinct()
+                .toList();
+        if (distinct.isEmpty()) {
+            return Map.of();
+        }
+        String placeholders = String.join(",", Collections.nCopies(distinct.size(), "?"));
+        String sql = "SELECT goal_id, COUNT(*) AS session_count FROM study_sessions"
+                + " WHERE goal_id IN (" + placeholders + ") GROUP BY goal_id";
+        Map<String, Long> counts = new HashMap<>();
+        jdbcTemplate.query(sql, (rs, rowNum) -> {
+            counts.put(rs.getString("goal_id"), rs.getLong("session_count"));
+            return null;
+        }, distinct.toArray());
+        return counts;
     }
 
     /**
