@@ -104,6 +104,47 @@ public class StudySyncJavaFXApp extends Application {
         }
 
         try {
+            if (studySyncUI != null) {
+                studySyncUI.saveWindowState(primaryStage);
+                studySyncUI.handleWindowClose(
+                        () -> continueExitAfterSessionCheck(primaryStage),
+                        () -> promptActiveSessionOnClose(primaryStage));
+                return;
+            }
+            continueExitAfterSessionCheck(primaryStage);
+        } catch (Exception e) {
+            logger.error("Error during close request handling", e);
+            showErrorAlert(primaryStage, "Unexpected error while closing the app. StudySync will stay open.");
+        }
+    }
+
+    private StudySyncUI.ActiveSessionCloseChoice promptActiveSessionOnClose(Stage primaryStage) {
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        alert.initOwner(primaryStage);
+        alert.setTitle("Active Study Session");
+        alert.setHeaderText("A study session is still running");
+        alert.setContentText("Would you like to finish and log the session before exiting, "
+                + "or keep it running so it resumes on your next launch?");
+        if (studySyncUI != null) {
+            studySyncUI.styleDialogPane(alert.getDialogPane());
+        }
+
+        ButtonType stopAndFinish = new ButtonType("Stop & Finish");
+        ButtonType keepRunning = new ButtonType("Keep Running & Exit");
+        ButtonType cancel = new ButtonType("Cancel", ButtonBar.ButtonData.CANCEL_CLOSE);
+        alert.getButtonTypes().setAll(stopAndFinish, keepRunning, cancel);
+
+        Optional<ButtonType> result = alert.showAndWait();
+        if (result.isEmpty() || result.get() == cancel) {
+            return StudySyncUI.ActiveSessionCloseChoice.CANCEL;
+        }
+        return result.get() == stopAndFinish
+                ? StudySyncUI.ActiveSessionCloseChoice.STOP_AND_FINISH
+                : StudySyncUI.ActiveSessionCloseChoice.KEEP_RUNNING;
+    }
+
+    private void continueExitAfterSessionCheck(Stage primaryStage) {
+        try {
             GoogleDriveService driveService = springContext.getBean(GoogleDriveService.class);
 
             if (!driveService.isSignedIn()) {
@@ -123,6 +164,9 @@ public class StudySyncJavaFXApp extends Application {
             alert.setTitle("Exit StudySync");
             alert.setHeaderText("How would you like to exit?");
             alert.setContentText("Choose how to save your data before closing.");
+            if (studySyncUI != null) {
+                studySyncUI.styleDialogPane(alert.getDialogPane());
+            }
 
             ButtonType buttonDrive = new ButtonType("Push to Drive & Exit");
             ButtonType buttonLocal = new ButtonType("Save Locally & Exit");
@@ -182,6 +226,9 @@ public class StudySyncJavaFXApp extends Application {
                 + "Choose Keep App Open to dismiss this window and continue using StudySync.");
         ButtonType buttonKeepOpen = new ButtonType("Keep App Open", ButtonBar.ButtonData.CANCEL_CLOSE);
         progressAlert.getButtonTypes().setAll(buttonKeepOpen);
+        if (studySyncUI != null) {
+            studySyncUI.styleDialogPane(progressAlert.getDialogPane());
+        }
 
         AtomicBoolean completionClosing = new AtomicBoolean();
         AtomicBoolean exitAbandoned = new AtomicBoolean();
@@ -228,12 +275,18 @@ public class StudySyncJavaFXApp extends Application {
         alert.setTitle("StudySync");
         alert.setHeaderText("Action failed");
         alert.setContentText(message);
+        if (studySyncUI != null) {
+            studySyncUI.styleDialogPane(alert.getDialogPane());
+        }
         alert.show();
     }
 
     @Override
     public void stop() {
         logger.info("Stopping JavaFX application and cleaning up resources");
+        if (studySyncUI != null) {
+            studySyncUI.stopBackgroundTimers();
+        }
         StudySyncApplication.shutdown();
     }
 }

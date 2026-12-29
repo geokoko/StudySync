@@ -127,6 +127,28 @@ class StudyServicePersistenceTest {
     }
 
     @Test
+    void saveActiveSessionTextPersistsLiveNotesAcrossRestarts() {
+        StudySession session = studyService.startStudySession();
+        reset(googleDriveService);
+
+        studyService.saveActiveSessionText(session, "Drafting proof outline\n- step 1");
+
+        StudySession reloaded = studyService.getActiveSession().orElseThrow();
+        assertEquals(session.getId(), reloaded.getId());
+        assertEquals("Drafting proof outline\n- step 1", reloaded.getSessionText());
+        verify(googleDriveService).markLocalDbDirty();
+        verify(googleDriveService).scheduleLocalCheckpoint(any());
+
+        // Ending the session keeps the live text and ignores further live-text saves.
+        studyService.endStudySession(reloaded, new StudySessionEnd(4, "Wrapped up"));
+        reset(googleDriveService);
+        studyService.saveActiveSessionText(reloaded, "Should not overwrite");
+        StudySession finished = StudySession.findById(session.getId()).orElseThrow();
+        assertEquals("Drafting proof outline\n- step 1", finished.getSessionText());
+        verify(googleDriveService, never()).markLocalDbDirty();
+    }
+
+    @Test
     void startStudySessionPersistsOptionalGoalAndTaskLink() {
         recurringMondayTask("task-1", LocalDate.of(2026, 3, 23));
         StudyGoal goal = new StudyGoal("Linked session goal", "task-1");

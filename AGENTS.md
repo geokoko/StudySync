@@ -99,25 +99,28 @@ Syncs the whole H2 file. OAuth client credentials live in
 
 ## UI styling
 
-- `styles.css` is a scene stylesheet on the main and Profile windows, including
-  their modal overlays and owned dialogs (JavaFX binds the owner's
-  stylesheets). Its first part forces dark text (`#2c3e50`) on every control,
-  so text stays readable on our light backgrounds under a dark desktop theme;
-  `StudySyncUI.start()` also forces `STYLESHEET_MODENA`. Reusable classes
-  (`.btn-*`, `.section-card*`, `.panel-bg*`, `.modal-content*`, `.cal-*`, ...)
-  follow under "APPLICATION CSS CLASSES".
+- `ThemeManager` applies AtlantaFX (`PrimerLight` / `PrimerDark`, following the
+  `theme.mode` preference in `UiPreferences` at `~/.config/studysync/ui.properties`)
+  as the JavaFX user-agent stylesheet and toggles `.theme-light` / `.theme-dark`
+  on every registered window's root node (main window, Profile window, and any
+  owned OS `DialogPane` styled via `ThemeManager.styleDialogPane`).
+- `styles.css` defines the `-app-*` semantic color tokens for both themes and
+  reusable component classes (`.btn-*`, `.section-card*`, `.panel-bg*`,
+  `.modal-content*`, `.cal-*`, `.toast-*`, `.md-*`, ...).
 - Static, reusable styles go in a CSS class (`getStyleClass().add(...)`);
   `setStyle()` is for styles that vary with data (status colors, date-dependent
-  cell colors, progress widths).
+  cell colors, progress widths) and should reference `-app-*` tokens rather than
+  hardcoded hex values so Light and Dark themes switch live.
 - Never set the default text color, or white text on `.btn-*` buttons; the
   stylesheet does both.
 - `setTextFill()` has no effect on a Label in those windows: the stylesheet's
-  `.label` rule outranks it. Semantic colors (muted `#7f8c8d`, error red,
-  status colors) go through `TaskStyleUtils.textColor(label, hex)`, which sets
-  an inline `-fx-text-fill`. An icon label set as the graphic inherits that
-  colour (`.label .label`, repeated for dialogs), so only the outer label needs
-  it. Inside a list cell use the `cell-muted` class instead: an inline colour
-  would also beat the rule that turns a selected row's text white.
+  `.label` rule outranks it. Semantic colors (muted `-app-muted`, error
+  `-app-danger`, status colors) go through `TaskStyleUtils.textColor(label, color)`
+  (which accepts either a `-app-*` token or hex and sets inline `-fx-text-fill`).
+  An icon label set as the graphic inherits that colour (`.label .label`, repeated
+  for dialogs), so only the outer label needs it. Inside a list cell use the
+  `cell-muted` class instead: an inline colour would also beat the rule that turns
+  a selected row's text white.
 - Colour a Labeled control through `-fx-text-fill`, never `-fx-fill` on its
   inner `.text` node: a fill set there overwrites the control's text fill, so a
   broad `.text` rule silently disables every class-based text colour.
@@ -125,6 +128,10 @@ Syncs the whole H2 file. OAuth client credentials live in
   `iconLabel`, ...), which use inline styles so CSS re-application cannot reset
   them. Task status colors, emoji and badges also come from `TaskStyleUtils`,
   not inline switch expressions.
+- In-app modals go through `ModalManager` (stackable overlay on the main scene
+  with focus trap, `Esc` dismiss, and focus restoration; Cancel left, primary
+  action right) and transient feedback goes through `ToastHost` rather than
+  blocking confirmation alerts.
 
 ## Domain rules
 

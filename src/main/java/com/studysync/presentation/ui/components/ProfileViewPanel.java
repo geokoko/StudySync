@@ -8,7 +8,10 @@ import com.studysync.domain.service.ScoringService;
 import com.studysync.domain.entity.StudySession;
 import com.studysync.domain.entity.StudyGoal;
 import com.studysync.integration.drive.GoogleDriveService;
+import com.studysync.presentation.ui.ThemeManager;
+import com.studysync.presentation.ui.ToastHost;
 import com.studysync.presentation.ui.UiExecutor;
+import com.studysync.presentation.ui.UiPreferences;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -39,6 +42,8 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
     private final ScoringService scoringService;
     private final GoogleDriveService googleDriveService;
     private final Executor backgroundExecutor;
+    private final ThemeManager themeManager;
+    private final ToastHost toastHost;
     private volatile GoogleDriveService.SyncStatus lastKnownSyncStatus = GoogleDriveService.SyncStatus.UNKNOWN;
     private int analyticsLoadGeneration;
     private int driveCheckGeneration;
@@ -73,11 +78,19 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
     public ProfileViewPanel(StudyService studyService, DateTimeService dateTimeService,
                            ScoringService scoringService, GoogleDriveService googleDriveService,
                            Executor backgroundExecutor) {
+        this(studyService, dateTimeService, scoringService, googleDriveService, backgroundExecutor, null, null);
+    }
+
+    public ProfileViewPanel(StudyService studyService, DateTimeService dateTimeService,
+                           ScoringService scoringService, GoogleDriveService googleDriveService,
+                           Executor backgroundExecutor, ThemeManager themeManager, ToastHost toastHost) {
         this.studyService = studyService;
         this.dateTimeService = dateTimeService;
         this.scoringService = scoringService;
         this.googleDriveService = googleDriveService;
         this.backgroundExecutor = backgroundExecutor != null ? backgroundExecutor : UiExecutor.shared();
+        this.themeManager = themeManager;
+        this.toastHost = toastHost;
         
         // Create main content container
         VBox mainContent = new VBox(20);
@@ -124,8 +137,50 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         // Charts section
         VBox chartsSection = createChartsSection();
         
-        mainContent.getChildren().addAll(headerRow, driveSyncSection, profileSection, statsSection,
+        mainContent.getChildren().add(headerRow);
+        if (themeManager != null) {
+            mainContent.getChildren().add(createAppearanceSection());
+        }
+        mainContent.getChildren().addAll(driveSyncSection, profileSection, statsSection,
                 goalHistorySection, chartsSection);
+    }
+
+    private VBox createAppearanceSection() {
+        VBox section = new VBox(10);
+        section.getStyleClass().add("section-card-light");
+
+        Label title = new Label("Appearance");
+        title.setGraphic(TaskStyleUtils.iconLabel("\u25D0", 18));
+        TaskStyleUtils.fontBold(title, 18);
+
+        Label hint = new Label("Theme preference is saved locally for this machine and never affects Google Drive sync.");
+        hint.setWrapText(true);
+        TaskStyleUtils.fontNormal(hint, 12);
+        TaskStyleUtils.textColor(hint, TaskStyleUtils.COLOR_MUTED);
+
+        Label themeLabel = new Label("Theme:");
+        TaskStyleUtils.fontSemiBold(themeLabel, 13);
+
+        ComboBox<UiPreferences.ThemeMode> themeSelector = new ComboBox<>();
+        themeSelector.getItems().addAll(UiPreferences.ThemeMode.values());
+        themeSelector.setValue(themeManager.getThemeMode());
+        themeSelector.setAccessibleText("Application theme");
+        themeSelector.setPrefWidth(160);
+        themeSelector.valueProperty().addListener((obs, oldMode, newMode) -> {
+            if (newMode != null && newMode != themeManager.getThemeMode()) {
+                themeManager.setThemeMode(newMode);
+            }
+        });
+        themeManager.themeModeProperty().addListener((obs, oldMode, newMode) -> {
+            if (newMode != null && themeSelector.getValue() != newMode) {
+                themeSelector.setValue(newMode);
+            }
+        });
+
+        HBox row = new HBox(12, themeLabel, themeSelector);
+        row.setAlignment(Pos.CENTER_LEFT);
+        section.getChildren().addAll(title, row, hint);
+        return section;
     }
     
     private VBox createDriveSyncSection() {
@@ -303,10 +358,19 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
                 if (error != null) {
                     logger.warn("Google Drive action failed", error);
                     driveActionStatusLabel.setText(failureMessage);
+                    if (toastHost != null) {
+                        toastHost.error(failureMessage);
+                    }
                 } else if (Boolean.TRUE.equals(result)) {
                     driveActionStatusLabel.setText(successMessage);
+                    if (toastHost != null) {
+                        toastHost.success(successMessage);
+                    }
                 } else {
                     driveActionStatusLabel.setText(failureMessage);
+                    if (toastHost != null) {
+                        toastHost.error(failureMessage);
+                    }
                 }
                 refreshDriveSyncState();
             }));
@@ -378,6 +442,9 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
             default -> "This will stage the current Drive database for next launch. " + restartClause;
         };
         alert.setContentText(body);
+        if (themeManager != null) {
+            themeManager.styleDialogPane(alert.getDialogPane());
+        }
         return alert.showAndWait().filter(ButtonType.OK::equals).isPresent();
     }
     
@@ -401,7 +468,6 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         // Profile summary with dynamic content
         profileSummaryLabel = new Label();
         TaskStyleUtils.fontNormal(profileSummaryLabel, 14);
-        TaskStyleUtils.textColor(profileSummaryLabel, "#34495e");
         profileSummaryLabel.setWrapText(true);
         
         // Productivity rating bar
@@ -412,11 +478,11 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         productivityRating = new ProgressBar(0.75); // Will be updated dynamically
         productivityRating.setPrefWidth(300);
         productivityRating.setPrefHeight(20);
-        productivityRating.setStyle("-fx-accent: #3498db;");
+        productivityRating.setStyle("-fx-accent: " + TaskStyleUtils.COLOR_PRIMARY + ";");
         
         productivityLabel = new Label("Good (75%)");
         TaskStyleUtils.fontBold(productivityLabel, 12);
-        TaskStyleUtils.textColor(productivityLabel, "#3498db");
+        TaskStyleUtils.textColor(productivityLabel, TaskStyleUtils.COLOR_PRIMARY);
         
         productivityBox.getChildren().addAll(productivityTitle, productivityRating, productivityLabel);
         
@@ -548,6 +614,9 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         dialog.initOwner(this.getScene() != null ? this.getScene().getWindow() : null);
         dialog.setTitle("All Goals");
         dialog.setHeaderText("\u2666 Goal History");
+        if (themeManager != null) {
+            themeManager.styleDialogPane(dialog.getDialogPane());
+        }
         
         VBox content = new VBox(12);
         content.setPadding(new Insets(20));
@@ -699,12 +768,12 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
             return TaskStyleUtils.COLOR_MUTED;
         }
         if (goal.isAchieved()) {
-            return "#27ae60";
+            return TaskStyleUtils.COLOR_SUCCESS;
         }
         if (goal.isFailed()) {
-            return "#c0392b";
+            return TaskStyleUtils.OVERDUE_COLOR;
         }
-        return "#3498db";
+        return TaskStyleUtils.COLOR_PRIMARY;
     }
 
     private String goalHistoryBackground(StudyGoal goal) {
@@ -712,12 +781,12 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
             return TaskStyleUtils.TINT_NEUTRAL;
         }
         if (goal.isAchieved()) {
-            return "#e8f5e8";
+            return TaskStyleUtils.TINT_SUCCESS;
         }
         if (goal.isFailed()) {
-            return "#fdecea";
+            return TaskStyleUtils.TINT_DANGER;
         }
-        return "#e3f2fd";
+        return TaskStyleUtils.TINT_PRIMARY;
     }
 
     private String goalHistoryDateText(StudyGoal goal, boolean detailed) {
@@ -753,11 +822,12 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         card.setPrefWidth(200);
         card.setPrefHeight(120);
         card.setAlignment(Pos.CENTER);
-        card.setStyle("-fx-background-color: white; -fx-background-radius: 10; -fx-border-color: " + color + "; -fx-border-width: 2; -fx-border-radius: 10; -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.1), 3, 0, 0, 1);");
+        card.getStyleClass().add("stat-card");
+        card.setStyle("-fx-border-color: " + color + ";");
         
         Label titleLabel = new Label(title);
         TaskStyleUtils.fontBold(titleLabel, 12);
-        TaskStyleUtils.textColor(titleLabel, "#7f8c8d");
+        TaskStyleUtils.textColor(titleLabel, TaskStyleUtils.COLOR_MUTED);
         
         Label valueLabel = new Label(value);
         TaskStyleUtils.fontBold(valueLabel, 24);
@@ -765,7 +835,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         
         Label subtitleLabel = new Label(subtitle);
         TaskStyleUtils.fontNormal(subtitleLabel, 10);
-        TaskStyleUtils.textColor(subtitleLabel, "#95a5a6");
+        TaskStyleUtils.textColor(subtitleLabel, TaskStyleUtils.COLOR_MUTED);
         subtitleLabel.setWrapText(true);
         subtitleLabel.setTextAlignment(javafx.scene.text.TextAlignment.CENTER);
         
@@ -781,13 +851,13 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
             row1.setAlignment(Pos.CENTER);
 
             VBox sessionsCard = createStatCard("Sessions", String.valueOf(score.sessions()),
-                    "Study sessions, last " + SCORE_WINDOW_DAYS + " days", "#3498db");
+                    "Study sessions, last " + SCORE_WINDOW_DAYS + " days", TaskStyleUtils.COLOR_PRIMARY);
             VBox hoursCard = createStatCard("Hours Logged", String.format("%.1f", score.minutes() / 60.0),
-                    "Total time spent", "#e74c3c");
+                    "Total time spent", TaskStyleUtils.COLOR_DANGER);
             VBox pointsCard = createStatCard("Points Earned", String.valueOf(score.points()),
-                    "Sessions + goals + task timeliness", "#f39c12");
+                    "Sessions + goals + task timeliness", TaskStyleUtils.COLOR_WARNING);
             VBox focusCard = createStatCard("Avg Focus", String.format("%.1f/5", score.avgFocus()),
-                    "Concentration level", "#9b59b6");
+                    "Concentration level", TaskStyleUtils.COLOR_PURPLE);
 
             row1.getChildren().addAll(sessionsCard, hoursCard, pointsCard, focusCard);
 
@@ -795,14 +865,14 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
             row2.setAlignment(Pos.CENTER);
 
             VBox goalsCard = createStatCard("Goal Net", String.format("%+d", score.netGoals()),
-                    "Achieved minus missed, last " + SCORE_WINDOW_DAYS + " days", "#27ae60");
+                    "Achieved minus missed, last " + SCORE_WINDOW_DAYS + " days", TaskStyleUtils.COLOR_SUCCESS);
             VBox tasksCard = createStatCard("Tasks Done", String.valueOf(score.tasksCompleted()),
-                    "Without subtasks, last " + SCORE_WINDOW_DAYS + " days", "#16a085");
+                    "Without subtasks, last " + SCORE_WINDOW_DAYS + " days", TaskStyleUtils.COLOR_SUCCESS);
             VBox efficiencyCard = createStatCard("Efficiency",
                     String.format("%.1f", score.pointsPerHour()),
-                    "Points per hour", "#8e44ad");
+                    "Points per hour", TaskStyleUtils.COLOR_PURPLE);
             VBox streakCard = createStatCard("Study Streak", streak + (streak == 1 ? " day" : " days"),
-                    "Consecutive days (off days skipped)", "#e67e22");
+                    "Consecutive days (off days skipped)", TaskStyleUtils.COLOR_ORANGE);
 
             row2.getChildren().addAll(goalsCard, tasksCard, efficiencyCard, streakCard);
             
@@ -925,16 +995,16 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
             String color;
             if (productivityScore >= 80) {
                 rating = "Excellent";
-                color = "#27ae60";
+                color = TaskStyleUtils.COLOR_SUCCESS;
             } else if (productivityScore >= 60) {
                 rating = "Good";
-                color = "#3498db";
+                color = TaskStyleUtils.COLOR_PRIMARY;
             } else if (productivityScore >= 40) {
                 rating = "Fair";
-                color = "#f39c12";
+                color = TaskStyleUtils.COLOR_WARNING;
             } else {
                 rating = "Needs Improvement";
-                color = "#e74c3c";
+                color = TaskStyleUtils.COLOR_DANGER;
             }
 
             productivityRating.setStyle("-fx-accent: " + color + ";");

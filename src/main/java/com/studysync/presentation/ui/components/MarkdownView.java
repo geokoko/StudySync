@@ -414,6 +414,7 @@ final class MarkdownView extends VBox {
 
     private static Text styledText(String literal, boolean bold, boolean italic, boolean code, int fontSize) {
         Text text = new Text(literal == null ? "" : literal);
+        text.getStyleClass().add("md-text");
         StringBuilder style = new StringBuilder();
         if (code) {
             style.append("-fx-font-family: 'Monospace'; ");

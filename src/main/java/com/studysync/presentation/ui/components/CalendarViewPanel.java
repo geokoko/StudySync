@@ -10,7 +10,10 @@ import com.studysync.domain.entity.StudySession;
 import com.studysync.domain.entity.Task;
 import com.studysync.domain.entity.DailyReflection;
 import com.studysync.domain.entity.OffDay;
+import com.studysync.presentation.ui.ModalManager;
+import com.studysync.presentation.ui.ToastHost;
 import com.studysync.presentation.ui.UiExecutor;
+import com.studysync.presentation.ui.UiPreferences;
 import com.studysync.presentation.ui.components.CalendarAgenda.Entry;
 import com.studysync.presentation.ui.components.CalendarAgenda.TaskLine;
 import com.studysync.presentation.ui.components.CalendarAgenda.Kind;
@@ -66,6 +69,9 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     private final ScoringService scoringService;
     private final DateTimeService dateTimeService;
     private final Executor backgroundExecutor;
+    private final ModalManager modalManager;
+    private final ToastHost toastHost;
+    private final UiPreferences uiPreferences;
 
     // UI Components
     private final Label periodLabel = new Label();
@@ -97,8 +103,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     private static final double SIDEBAR_WIDTH = 360;
 
     // Off day (holiday) styling
-    private static final String OFF_DAY_COLOR = "#d68910";
-    private static final String OFF_DAY_BG = "#fdf0d5";
+    private static final String OFF_DAY_COLOR = "-app-off-text";
     private static final String OFF_DAY_ICON = "⚑";
 
     private static final PseudoClass TODAY = PseudoClass.getPseudoClass("today");
@@ -121,11 +126,22 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     public CalendarViewPanel(StudyService studyService, TaskService taskService,
                              ScoringService scoringService, DateTimeService dateTimeService,
                              Executor backgroundExecutor, boolean loadImmediately) {
+        this(studyService, taskService, scoringService, dateTimeService, backgroundExecutor,
+                null, null, null, loadImmediately);
+    }
+
+    public CalendarViewPanel(StudyService studyService, TaskService taskService,
+                             ScoringService scoringService, DateTimeService dateTimeService,
+                             Executor backgroundExecutor, ModalManager modalManager,
+                             ToastHost toastHost, UiPreferences uiPreferences, boolean loadImmediately) {
         this.studyService = studyService;
         this.taskService = taskService;
         this.scoringService = scoringService;
         this.dateTimeService = dateTimeService != null ? dateTimeService : new DateTimeService();
         this.backgroundExecutor = backgroundExecutor != null ? backgroundExecutor : UiExecutor.shared();
+        this.modalManager = modalManager;
+        this.toastHost = toastHost;
+        this.uiPreferences = uiPreferences;
         this.anchor = today();
         this.selectedDate = anchor;
 
@@ -140,7 +156,16 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         Node side = createSidebar();
         SplitPane split = new SplitPane(main, side);
         split.getStyleClass().add("transparent-bg");
-        split.setDividerPositions(0.74);
+        double initialDivider = uiPreferences != null
+                ? uiPreferences.getDividerPosition(UiPreferences.DIVIDER_CALENDAR, 0.74) : 0.74;
+        split.setDividerPositions(initialDivider);
+        if (uiPreferences != null && !split.getDividers().isEmpty()) {
+            split.getDividers().getFirst().positionProperty().addListener((obs, oldPos, newPos) -> {
+                if (newPos != null) {
+                    uiPreferences.setDividerPosition(UiPreferences.DIVIDER_CALENDAR, newPos.doubleValue());
+                }
+            });
+        }
         // Window resizes go to the calendar; the side panel keeps its width.
         SplitPane.setResizableWithParent(side, false);
         setCenter(split);
@@ -166,6 +191,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     private HBox createToolbar() {
         Button prevBtn = new Button();
         prevBtn.setGraphic(TaskStyleUtils.iconLabel("◀", 12));
+        prevBtn.setAccessibleText("Previous period");
         prevBtn.getStyleClass().addAll("btn-primary", "btn-small");
         prevBtn.setTooltip(new Tooltip("Previous"));
         prevBtn.setOnAction(e -> shift(-1));
@@ -180,6 +206,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
 
         Button nextBtn = new Button();
         nextBtn.setGraphic(TaskStyleUtils.iconLabel("▶", 12));
+        nextBtn.setAccessibleText("Next period");
         nextBtn.getStyleClass().addAll("btn-primary", "btn-small");
         nextBtn.setTooltip(new Tooltip("Next"));
         nextBtn.setOnAction(e -> shift(1));
@@ -1097,7 +1124,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     private VBox createOffDaySection(DayData day) {
         LocalDate date = day.date();
         VBox section = new VBox(10);
-        section.setStyle("-fx-background-color: " + OFF_DAY_BG + "; -fx-background-radius: 10; -fx-padding: 16;");
+        section.getStyleClass().add("cal-off-card");
 
         String offDayLabel = day.offDayLabel();
         boolean isOffDay = offDayLabel != null;
@@ -1120,6 +1147,10 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         toggleBtn.setOnAction(e -> {
             if (isOffDay) {
                 studyService.clearOffDay(date);
+                notifySuccess("Off day removed.");
+                refresh();
+            } else if (modalManager != null) {
+                showMarkOffDayModal(date);
             } else {
                 TextInputDialog prompt = new TextInputDialog(OffDay.DEFAULT_LABEL);
                 prompt.initOwner(section.getScene() != null ? section.getScene().getWindow() : null);
@@ -1132,8 +1163,8 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
                     return;
                 }
                 studyService.markOffDay(date, chosenLabel);
+                refresh();
             }
-            refresh();
         });
 
         section.getChildren().addAll(title, hint, toggleBtn);
@@ -1142,7 +1173,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
 
     private VBox createReflectionSection(LocalDate date) {
         VBox section = new VBox(10);
-        section.setStyle("-fx-background-color: #fff3e0; -fx-background-radius: 10; -fx-padding: 16;");
+        section.getStyleClass().add("cal-reflection-card");
 
         Label reflectionTitle = new Label("Daily Reflection");
         reflectionTitle.setGraphic(TaskStyleUtils.iconLabel("✎", 14));
@@ -1155,7 +1186,6 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
                 reflectionArea.setEditable(false);
                 reflectionArea.setPrefRowCount(4);
                 reflectionArea.setWrapText(true);
-                reflectionArea.setStyle("-fx-background-color: white;");
                 section.getChildren().addAll(reflectionTitle, reflectionArea);
             } else {
                 Label noReflectionLabel = new Label("No reflection recorded for this day.");
@@ -1194,7 +1224,8 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
 
             pointsGrid.add(new Label("Tasks completed:"), 0, 2);
             Label taskPointsLabel = new Label(String.format("%+d pts", score.taskPoints()));
-            TaskStyleUtils.textColor(taskPointsLabel, score.taskPoints() < 0 ? "#c0392b" : "#27ae60");
+            TaskStyleUtils.textColor(taskPointsLabel,
+                    score.taskPoints() < 0 ? TaskStyleUtils.OVERDUE_COLOR : TaskStyleUtils.COLOR_SUCCESS);
             pointsGrid.add(taskPointsLabel, 1, 2);
 
             Label totalLabel = new Label("Day total:");
@@ -1247,7 +1278,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
 
     private VBox createRecommendationsSection(DayData dayData) {
         VBox section = new VBox(10);
-        section.setStyle("-fx-background-color: #f0fff0; -fx-background-radius: 10; -fx-padding: 16;");
+        section.getStyleClass().add("cal-insights-card");
 
         Label recommendationsTitle = new Label("•  Insights & Recommendations");
         TaskStyleUtils.fontBold(recommendationsTitle, 14);
@@ -1289,7 +1320,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     private static String productivityHex(double score) {
         if (score >= 80) return TaskStyleUtils.COLOR_SUCCESS;
         else if (score >= 60) return TaskStyleUtils.COLOR_PRIMARY;
-        else if (score >= 40) return "#f39c12";
+        else if (score >= 40) return TaskStyleUtils.COLOR_WARNING;
         else return TaskStyleUtils.COLOR_DANGER;
     }
 
@@ -1304,26 +1335,23 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             backgroundColor = TaskStyleUtils.TINT_NEUTRAL;
             borderColor = TaskStyleUtils.COLOR_MUTED;
         } else if (goal.isFailed()) {
-            backgroundColor = "#fdecea";
-            borderColor = "#c0392b";
+            backgroundColor = TaskStyleUtils.TINT_DANGER;
+            borderColor = TaskStyleUtils.OVERDUE_COLOR;
         } else if (goal.isAchieved()) {
-            backgroundColor = "#e8f5e8";
-            borderColor = "#27ae60";
+            backgroundColor = TaskStyleUtils.TINT_SUCCESS;
+            borderColor = TaskStyleUtils.COLOR_SUCCESS;
         } else if (goal.isDelayed()) {
             double intensity = goal.getDelayColorIntensity();
             if (intensity <= 0.3) {
-                backgroundColor = "#fff3e0";
-                borderColor = "#ff9800";
-            } else if (intensity <= 0.6) {
-                backgroundColor = "#ffebee";
-                borderColor = "#ff5722";
+                backgroundColor = TaskStyleUtils.TINT_ORANGE;
+                borderColor = TaskStyleUtils.COLOR_ORANGE;
             } else {
-                backgroundColor = "#ffebee";
-                borderColor = "#f44336";
+                backgroundColor = TaskStyleUtils.TINT_DANGER;
+                borderColor = TaskStyleUtils.COLOR_DANGER;
             }
         } else {
-            backgroundColor = "#fff5f5";
-            borderColor = "#e74c3c";
+            backgroundColor = TaskStyleUtils.TINT_PURPLE;
+            borderColor = TaskStyleUtils.COLOR_PURPLE;
         }
 
         goalBox.setStyle("-fx-background-color: " + backgroundColor + "; -fx-background-radius: 8; -fx-border-color: " + borderColor + "; -fx-border-radius: 8;");
@@ -1351,7 +1379,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         Label statusLabel = new Label(statusIcon + " " + statusText);
         TaskStyleUtils.fontBold(statusLabel, 12);
         if (goal.isFailed()) {
-            TaskStyleUtils.textColor(statusLabel, "#c0392b");
+            TaskStyleUtils.textColor(statusLabel, TaskStyleUtils.OVERDUE_COLOR);
         }
 
         Label descriptionLabel = new Label("◎ " + goal.getDescription());
@@ -1363,7 +1391,8 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         Label attemptLabel = new Label(formatGoalAttemptSummary(goal, linkedSessionCount));
         wrap(attemptLabel);
         TaskStyleUtils.fontNormal(attemptLabel, 11);
-        TaskStyleUtils.textColor(attemptLabel, goal.getMissedAttemptCount() > 0 ? "#ff5722" : "#6c757d");
+        TaskStyleUtils.textColor(attemptLabel,
+                goal.getMissedAttemptCount() > 0 ? TaskStyleUtils.COLOR_ORANGE : TaskStyleUtils.COLOR_MUTED);
 
         goalBox.getChildren().addAll(statusLabel, descriptionLabel);
         if (linkedTask != null) {
@@ -1392,13 +1421,26 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         editBtn.setOnAction(e -> showEditGoalDialog(goal));
         actionBox.getChildren().add(editBtn);
 
-        actionBox.getChildren().add(GoalActions.menu(goal, studyService, today(), this::refresh));
+        actionBox.getChildren().add(GoalActions.menu(goal, studyService, today(), this::refresh, modalManager));
 
         // Delete button — permanent removal
         Button deleteBtn = new Button("Delete");
         deleteBtn.setGraphic(TaskStyleUtils.iconLabel("✕", 12));
         deleteBtn.getStyleClass().addAll("btn-danger", "btn-small");
         deleteBtn.setOnAction(e -> {
+            if (modalManager != null) {
+                modalManager.confirm(
+                        "Delete Study Goal",
+                        "Permanently delete this study goal? This cannot be undone.\nGoal: " + goal.getDescription(),
+                        "Delete",
+                        "btn-danger",
+                        () -> {
+                            studyService.deleteStudyGoal(goal.getId());
+                            notifySuccess("Goal deleted.");
+                            refresh();
+                        });
+                return;
+            }
             Alert confirmation = new Alert(Alert.AlertType.CONFIRMATION);
             confirmation.initOwner(goalBox.getScene() != null ? goalBox.getScene().getWindow() : null);
             confirmation.setTitle("Delete Study Goal");
@@ -1419,19 +1461,91 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         return goalBox;
     }
 
+    private void showMarkOffDayModal(LocalDate date) {
+        VBox card = new VBox(12);
+        card.setPadding(new Insets(22));
+        card.getStyleClass().add("modal-card");
+        card.setMaxWidth(420);
+        card.setMaxHeight(Region.USE_PREF_SIZE);
+
+        Label title = new Label("Mark Off Day");
+        TaskStyleUtils.fontBold(title, 17);
+        Label subtitle = new Label("Mark " + date.format(DAY_TITLE) + " as an off day");
+        wrap(subtitle);
+
+        TextField labelField = new TextField(OffDay.DEFAULT_LABEL);
+        labelField.setAccessibleText("Off day label");
+
+        Button cancelBtn = new Button("Cancel");
+        cancelBtn.getStyleClass().addAll("btn-cancel", "btn-modal");
+        cancelBtn.setOnAction(e -> modalManager.closeTop());
+
+        Button saveBtn = new Button("Mark Off Day");
+        saveBtn.getStyleClass().addAll("btn-warning", "btn-modal");
+        saveBtn.setDefaultButton(true);
+        saveBtn.setOnAction(e -> {
+            studyService.markOffDay(date, labelField.getText());
+            modalManager.closeTop();
+            notifySuccess("Marked as off day.");
+            refresh();
+        });
+
+        HBox buttons = new HBox(10, cancelBtn, saveBtn);
+        buttons.setAlignment(Pos.CENTER_RIGHT);
+
+        card.getChildren().addAll(title, subtitle, new Label("Label:"), labelField, buttons);
+        modalManager.show(card, labelField, modalManager::closeTop, false);
+    }
+
     /**
      * Edit a goal's description, done-when checklist and (while pending) its
      * date. The whole period is redrawn afterwards, which also moves the goal
      * to its new day if the date changed.
      */
     private void showEditGoalDialog(StudyGoal goal) {
+        GoalEditFields fields = new GoalEditFields(goal, goal.getDate(), today());
+        if (modalManager != null) {
+            VBox card = new VBox(12);
+            card.setPadding(new Insets(22));
+            card.getStyleClass().add("modal-card");
+            card.setMaxWidth(460);
+            card.setMaxHeight(Region.USE_PREF_SIZE);
+
+            Label title = new Label("Edit Goal");
+            TaskStyleUtils.fontBold(title, 17);
+            Label subtitle = new Label("Edit goal planned for "
+                    + goal.getDate().format(DateTimeFormatter.ofPattern("MMMM dd, yyyy")));
+            TaskStyleUtils.textColor(subtitle, TaskStyleUtils.COLOR_MUTED);
+
+            Button cancelBtn = new Button("Cancel");
+            cancelBtn.getStyleClass().addAll("btn-cancel", "btn-modal");
+            cancelBtn.setOnAction(e -> modalManager.closeTop());
+
+            Button saveBtn = new Button("Save");
+            saveBtn.getStyleClass().addAll("btn-primary", "btn-modal");
+            saveBtn.setOnAction(e -> {
+                try {
+                    fields.save(studyService, goal);
+                    modalManager.closeTop();
+                    notifySuccess("Goal updated.");
+                    refresh();
+                } catch (Exception ex) {
+                    fields.showError(ex.getMessage());
+                }
+            });
+
+            HBox buttons = new HBox(10, cancelBtn, saveBtn);
+            buttons.setAlignment(Pos.CENTER_RIGHT);
+            card.getChildren().addAll(title, subtitle, fields.view(), buttons);
+            modalManager.show(card, null, modalManager::closeTop, false);
+            return;
+        }
         Dialog<ButtonType> dialog = new Dialog<>();
         dialog.initOwner(this.getScene() != null ? this.getScene().getWindow() : null);
         dialog.setTitle("Edit Goal");
         dialog.setHeaderText("Edit goal planned for "
                 + goal.getDate().format(DateTimeFormatter.ofPattern("MMMM dd, yyyy")));
 
-        GoalEditFields fields = new GoalEditFields(goal, goal.getDate(), today());
         DialogPane pane = dialog.getDialogPane();
         pane.getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
         pane.setContent(fields.view());
@@ -1468,7 +1582,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     private VBox createStudySessionBox(StudySession session, Map<String, StudyGoal> dayGoalsById) {
         VBox sessionBox = new VBox(8);
         sessionBox.setPadding(new Insets(12));
-        sessionBox.setStyle("-fx-background-color: #f8f9ff; -fx-background-radius: 8; -fx-border-color: #3498db; -fx-border-radius: 8;");
+        sessionBox.getStyleClass().add("cal-session-card");
 
         // Time and duration
         String startTime = session.getStartTime() != null ?
@@ -1484,7 +1598,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         Label focusLabel = new Label("Focus: " + "★".repeat(session.getFocusLevel()) + "☆".repeat(5 - session.getFocusLevel()) + " (" + session.getFocusLevel() + "/5)");
         focusLabel.setGraphic(TaskStyleUtils.iconLabel("◎", 11));
         TaskStyleUtils.fontNormal(focusLabel, 11);
-        TaskStyleUtils.textColor(focusLabel, "#f39c12");
+        TaskStyleUtils.textColor(focusLabel, TaskStyleUtils.COLOR_WARNING);
 
         Label pointsLabel = new Label(session.getPointsEarned() + " points earned");
         pointsLabel.setGraphic(TaskStyleUtils.iconLabel("♦", 11));
@@ -1514,6 +1628,19 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         deleteBtn.setGraphic(TaskStyleUtils.iconLabel("✕", 12));
         deleteBtn.getStyleClass().addAll("btn-danger", "btn-small");
         deleteBtn.setOnAction(e -> {
+            if (modalManager != null) {
+                modalManager.confirm(
+                        "Delete Study Session",
+                        "Are you sure you want to delete this study session?",
+                        "Delete",
+                        "btn-danger",
+                        () -> {
+                            studyService.deleteStudySession(session.getId());
+                            notifySuccess("Session deleted.");
+                            refresh();
+                        });
+                return;
+            }
             Alert confirmation = new Alert(Alert.AlertType.CONFIRMATION);
             confirmation.initOwner(sessionBox.getScene() != null ? sessionBox.getScene().getWindow() : null);
             confirmation.setTitle("Delete Study Session");
@@ -1541,18 +1668,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
      * @param task task to link the goal to up front, e.g. one dropped onto the day; may be {@code null}
      */
     private void showAddGoalDialog(LocalDate date, Task task) {
-        Dialog<String> dialog = new Dialog<>();
-        dialog.initOwner(this.getScene() != null ? this.getScene().getWindow() : null);
         boolean isFutureDate = date.isAfter(today());
-
-        dialog.setTitle(isFutureDate ? "Plan Goal" : "Add Goal");
-        dialog.setHeaderText("Add a goal for " + date.format(DAY_TITLE));
-
-        DialogPane dialogPane = dialog.getDialogPane();
-        dialogPane.getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
-
-        VBox content = new VBox(10);
-        content.setPadding(new Insets(20));
 
         Label instructionLabel = new Label(isFutureDate
             ? "Plan what you want to study on this day:"
@@ -1604,6 +1720,78 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             goalTextArea.selectAll();
         }
 
+        if (modalManager != null) {
+            VBox card = new VBox(10);
+            card.setPadding(new Insets(22));
+            card.getStyleClass().add("modal-card");
+            card.setMaxWidth(480);
+            card.setMaxHeight(Region.USE_PREF_SIZE);
+
+            Label title = new Label(isFutureDate ? "Plan Goal" : "Add Goal");
+            TaskStyleUtils.fontBold(title, 17);
+            Label subtitle = new Label("Add a goal for " + date.format(DAY_TITLE));
+            TaskStyleUtils.textColor(subtitle, TaskStyleUtils.COLOR_MUTED);
+
+            Label errorLabel = new Label();
+            errorLabel.setWrapText(true);
+            errorLabel.setVisible(false);
+            errorLabel.setManaged(false);
+            TaskStyleUtils.textColor(errorLabel, TaskStyleUtils.COLOR_DANGER);
+
+            Button cancelBtn = new Button("Cancel");
+            cancelBtn.getStyleClass().addAll("btn-cancel", "btn-modal");
+            cancelBtn.setOnAction(e -> modalManager.closeTop());
+
+            Button addBtn = new Button(isFutureDate ? "Plan Goal" : "Add Goal");
+            addBtn.getStyleClass().addAll("btn-primary", "btn-modal");
+            addBtn.setDisable(goalTextArea.getText().trim().isEmpty());
+            goalTextArea.textProperty().addListener((obs, oldVal, newVal) ->
+                    addBtn.setDisable(newVal == null || newVal.trim().isEmpty()));
+            addBtn.setOnAction(e -> {
+                String goalDescription = goalTextArea.getText().trim();
+                if (date.isBefore(today())) {
+                    errorLabel.setText(date + " has passed. Plan the goal for today or later.");
+                    errorLabel.setVisible(true);
+                    errorLabel.setManaged(true);
+                    return;
+                }
+                if (goalDescription.isEmpty()) {
+                    return;
+                }
+                try {
+                    Task linkedTask = taskCombo.getValue();
+                    studyService.addStudyGoal(goalDescription, date,
+                            linkedTask != null ? linkedTask.getId() : null, criteriaArea.getText());
+                    selectedDate = date;
+                    modalManager.closeTop();
+                    notifySuccess("Goal planned.");
+                    refresh();
+                } catch (Exception ex) {
+                    errorLabel.setText(ex.getMessage() != null ? ex.getMessage() : "Could not add goal.");
+                    errorLabel.setVisible(true);
+                    errorLabel.setManaged(true);
+                }
+            });
+
+            HBox buttons = new HBox(10, cancelBtn, addBtn);
+            buttons.setAlignment(Pos.CENTER_RIGHT);
+
+            card.getChildren().addAll(title, subtitle, instructionLabel, goalTextArea,
+                    criteriaLabel, criteriaArea, taskLabel, taskCombo, errorLabel, buttons);
+            modalManager.show(card, goalTextArea, modalManager::closeTop, false);
+            return;
+        }
+
+        Dialog<String> dialog = new Dialog<>();
+        dialog.initOwner(this.getScene() != null ? this.getScene().getWindow() : null);
+        dialog.setTitle(isFutureDate ? "Plan Goal" : "Add Goal");
+        dialog.setHeaderText("Add a goal for " + date.format(DAY_TITLE));
+
+        DialogPane dialogPane = dialog.getDialogPane();
+        dialogPane.getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
+
+        VBox content = new VBox(10);
+        content.setPadding(new Insets(20));
         content.getChildren().addAll(instructionLabel, goalTextArea, criteriaLabel, criteriaArea, taskLabel, taskCombo);
         dialogPane.setContent(content);
 
@@ -1645,13 +1833,33 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         return CalendarAgenda.taskTitle(task, tasksById);
     }
 
+    private void notifySuccess(String message) {
+        if (toastHost != null) {
+            toastHost.success(message);
+        }
+    }
+
     private void showError(String header, String message) {
+        if (toastHost != null) {
+            toastHost.error(header + (message != null && !message.isBlank() ? ": " + message : ""));
+            return;
+        }
+        if (modalManager != null) {
+            modalManager.showError(header, message);
+            return;
+        }
         Alert errorAlert = new Alert(Alert.AlertType.ERROR);
         errorAlert.initOwner(this.getScene() != null ? this.getScene().getWindow() : null);
         errorAlert.setTitle("Error");
         errorAlert.setHeaderText(header);
         errorAlert.setContentText(message);
         errorAlert.showAndWait();
+    }
+
+    @Override
+    public void onNewAction() {
+        LocalDate target = selectedDate != null && !selectedDate.isBefore(today()) ? selectedDate : today();
+        showAddGoalDialog(target, null);
     }
 
     @Override

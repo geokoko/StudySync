@@ -1,5 +1,8 @@
 package com.studysync.presentation.ui;
 
+import com.studysync.domain.entity.StudyGoal;
+import com.studysync.domain.entity.StudySession;
+import com.studysync.domain.entity.Task;
 import com.studysync.domain.service.CategoryService;
 import com.studysync.domain.service.DateTimeService;
 import com.studysync.domain.service.ScoringService;
@@ -13,17 +16,20 @@ import com.studysync.presentation.ui.components.ReflectionDiaryPanel;
 import com.studysync.presentation.ui.components.StudyPlannerPanel;
 import com.studysync.presentation.ui.components.TaskManagementPanel;
 import com.studysync.presentation.ui.components.TaskStyleUtils;
-import javafx.application.Application;
+import javafx.animation.KeyFrame;
+import javafx.animation.Timeline;
 import javafx.application.Platform;
-import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.geometry.Rectangle2D;
 import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
+import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
 import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
+import javafx.scene.control.TextInputControl;
 import javafx.scene.control.Tooltip;
 import javafx.scene.image.Image;
 import javafx.scene.input.KeyCode;
@@ -33,14 +39,18 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
+import javafx.stage.Screen;
 import javafx.stage.Stage;
+import javafx.util.Duration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.DependsOn;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -55,6 +65,13 @@ public class StudySyncUI {
     private static final double DEFAULT_WINDOW_WIDTH = 1200;
     private static final double DEFAULT_WINDOW_HEIGHT = 800;
 
+    /** User choice when closing the application while a study session is active. */
+    public enum ActiveSessionCloseChoice {
+        STOP_AND_FINISH,
+        KEEP_RUNNING,
+        CANCEL
+    }
+
     private final TaskService taskService;
     private final CategoryService categoryService;
     private final StudyService studyService;
@@ -62,14 +79,32 @@ public class StudySyncUI {
     private final ScoringService scoringService;
     private final GoogleDriveService googleDriveService;
     private final Executor uiExecutor;
+    private final UiPreferences uiPreferences;
+    private final ThemeManager themeManager;
+
     /** Holds only initialized tabs so hidden tabs never query H2 until first selected. */
     private Map<Tab, RefreshablePanel> panelMap = new LinkedHashMap<>();
     private Map<Tab, Supplier<RefreshablePanel>> panelFactories = Map.of();
+    private final Map<String, Tab> tabsById = new LinkedHashMap<>();
+    private final Map<Tab, String> tabIds = new LinkedHashMap<>();
     private TabPane tabPane;
+    private BorderPane mainLayout;
     private StackPane overlayLayer;
+    private ModalManager modalManager;
+    private ToastHost toastHost;
     private Button syncStatusBadge;
+    private Button themeToggleButton;
+    private HBox activeSessionPill;
+    private Button activeSessionJumpBtn;
+    private Timeline headerSessionTimer;
+    private StudySession headerActiveSession;
+    private String lastHeaderSessionLabel;
     private Stage profileStage;
     private ProfileViewPanel profilePanel;
+    private double lastNormalWidth = DEFAULT_WINDOW_WIDTH;
+    private double lastNormalHeight = DEFAULT_WINDOW_HEIGHT;
+    private Double lastNormalX;
+    private Double lastNormalY;
     /** Bumped on every badge update; stale async checks compare against it. FX thread only. */
     private int syncBadgeGeneration;
     /** Deferred startup maintenance runs once, even if sync is checked repeatedly. FX thread only. */
@@ -82,7 +117,7 @@ public class StudySyncUI {
                        ScoringService scoringService,
                        GoogleDriveService googleDriveService) {
         this(taskService, categoryService, studyService, dateTimeService, scoringService,
-                googleDriveService, UiExecutor.shared());
+                googleDriveService, UiExecutor.shared(), UiPreferences.inMemory(), null);
     }
 
     @Autowired
@@ -92,9 +127,12 @@ public class StudySyncUI {
                        DateTimeService dateTimeService,
                        ScoringService scoringService,
                        GoogleDriveService googleDriveService,
-                       UiExecutor uiExecutor) {
+                       UiExecutor uiExecutor,
+                       UiPreferences uiPreferences,
+                       ThemeManager themeManager) {
         this(taskService, categoryService, studyService, dateTimeService, scoringService,
-                googleDriveService, (Executor) Objects.requireNonNull(uiExecutor, "uiExecutor"));
+                googleDriveService, (Executor) Objects.requireNonNull(uiExecutor, "uiExecutor"),
+                uiPreferences, themeManager);
     }
 
     StudySyncUI(TaskService taskService,
@@ -104,6 +142,19 @@ public class StudySyncUI {
                 ScoringService scoringService,
                 GoogleDriveService googleDriveService,
                 Executor uiExecutor) {
+        this(taskService, categoryService, studyService, dateTimeService, scoringService,
+                googleDriveService, uiExecutor, UiPreferences.inMemory(), null);
+    }
+
+    StudySyncUI(TaskService taskService,
+                CategoryService categoryService,
+                StudyService studyService,
+                DateTimeService dateTimeService,
+                ScoringService scoringService,
+                GoogleDriveService googleDriveService,
+                Executor uiExecutor,
+                UiPreferences uiPreferences,
+                ThemeManager themeManager) {
         this.taskService = Objects.requireNonNull(taskService, "taskService");
         this.categoryService = Objects.requireNonNull(categoryService, "categoryService");
         this.studyService = Objects.requireNonNull(studyService, "studyService");
@@ -111,47 +162,56 @@ public class StudySyncUI {
         this.scoringService = Objects.requireNonNull(scoringService, "scoringService");
         this.googleDriveService = Objects.requireNonNull(googleDriveService, "googleDriveService");
         this.uiExecutor = Objects.requireNonNull(uiExecutor, "uiExecutor");
+        this.uiPreferences = uiPreferences != null ? uiPreferences : UiPreferences.inMemory();
+        this.themeManager = themeManager != null ? themeManager : new ThemeManager(this.uiPreferences);
     }
 
     public void start(Stage primaryStage, javafx.application.HostServices hostServices) {
-        Application.setUserAgentStylesheet(Application.STYLESHEET_MODENA);
         // Building the initial panel reads goals; runStartupMaintenance releases the sweep.
         studyService.holdOverdueSweep();
         panelMap = new LinkedHashMap<>();
+        tabsById.clear();
+        tabIds.clear();
+
+        mainLayout = new BorderPane();
+        overlayLayer = new StackPane();
+        modalManager = new ModalManager(overlayLayer, mainLayout);
+        toastHost = new ToastHost();
+
         Map<Tab, Supplier<RefreshablePanel>> factories = new LinkedHashMap<>();
 
-        Tab calendarTab = new Tab("Calendar View");
-        calendarTab.setGraphic(TaskStyleUtils.iconLabel("\u25A6", 14));
+        Tab calendarTab = registerTab(UiPreferences.TAB_CALENDAR, "Calendar View", "\u25A6");
         factories.put(calendarTab, () -> new CalendarViewPanel(this.studyService, this.taskService,
-                this.scoringService, this.dateTimeService, this.uiExecutor, false));
+                this.scoringService, this.dateTimeService, this.uiExecutor,
+                this.modalManager, this.toastHost, this.uiPreferences, false));
 
-        Tab plannerTab = new Tab("Study Planner");
-        plannerTab.setGraphic(TaskStyleUtils.iconLabel("\u270E", 14));
+        Tab plannerTab = registerTab(UiPreferences.TAB_PLANNER, "Study Planner", "\u270E");
         factories.put(plannerTab, () -> new StudyPlannerPanel(this.studyService, this.dateTimeService,
-                this.taskService, this::showModal, this::closeModal, false));
+                this.taskService, this::showModal, this::closeModal,
+                this.modalManager, this.toastHost, this::refreshActiveSessionPill, false));
 
-        Tab reflectionTab = new Tab("Reflection Diary");
-        reflectionTab.setGraphic(TaskStyleUtils.iconLabel("\u2605", 14));
+        Tab reflectionTab = registerTab(UiPreferences.TAB_DIARY, "Reflection Diary", "\u2605");
         factories.put(reflectionTab, () -> new ReflectionDiaryPanel(this.studyService, this.dateTimeService,
                 url -> {
                     if (hostServices != null) {
                         hostServices.showDocument(url);
                     }
-                }, this.uiExecutor));
+                }, this.uiExecutor, this.modalManager, this.toastHost, false));
 
-        Tab tasksTab = new Tab("Tasks");
-        tasksTab.setGraphic(TaskStyleUtils.iconLabel("\u2611", 14));
+        Tab tasksTab = registerTab(UiPreferences.TAB_TASKS, "Tasks", "\u2611");
         factories.put(tasksTab, () -> new TaskManagementPanel(this.taskService, this.categoryService,
-                this.studyService, this.dateTimeService, hostServices, this::showModal, this::closeModal, false));
+                this.studyService, this.dateTimeService, hostServices, this::showModal, this::closeModal,
+                this.modalManager, this.toastHost, this.uiPreferences, false));
 
         panelFactories = factories;
 
         this.tabPane = new TabPane();
+        tabPane.getStyleClass().add("main-tabs");
         tabPane.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         restoreTabOrder();
         // Eagerly attach only the initially visible tab; hidden tabs initialize on first selection.
         ensureTabInitialized(tabPane.getSelectionModel().getSelectedItem());
-        Platform.runLater(this::setupTabDragAndDrop);
+        Platform.runLater(this::setupTabReordering);
 
         tabPane.getSelectionModel().selectedItemProperty().addListener((obs, oldTab, newTab) -> {
             if (newTab != null) {
@@ -164,23 +224,24 @@ public class StudySyncUI {
         // Panels date what they show (today, overdue); redraw the open one when the day changes.
         dateTimeService.addDateChangeListener(date -> refreshSelectedPanel());
 
-        BorderPane mainLayout = new BorderPane();
         HBox header = createHeader();
         mainLayout.setTop(header);
         mainLayout.setCenter(tabPane);
 
         StackPane rootDataPane = new StackPane();
-        rootDataPane.getChildren().add(mainLayout);
+        rootDataPane.getChildren().addAll(mainLayout, overlayLayer, toastHost);
+        StackPane.setAlignment(toastHost, Pos.BOTTOM_RIGHT);
 
-        overlayLayer = new StackPane();
-        overlayLayer.setStyle("-fx-background-color: rgba(0, 0, 0, 0.4);");
-        overlayLayer.setVisible(false);
-        overlayLayer.setAlignment(Pos.CENTER);
-        overlayLayer.setOnMouseClicked(event -> event.consume());
-        rootDataPane.getChildren().add(overlayLayer);
+        UiPreferences.WindowBounds bounds = uiPreferences.getWindowBounds(DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT);
+        lastNormalWidth = bounds.width();
+        lastNormalHeight = bounds.height();
+        lastNormalX = bounds.x();
+        lastNormalY = bounds.y();
 
-        Scene scene = new Scene(rootDataPane, DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT);
-        scene.getStylesheets().add(getClass().getResource("/styles.css").toExternalForm());
+        Scene scene = new Scene(rootDataPane, bounds.width(), bounds.height());
+        themeManager.registerScene(scene);
+        modalManager.attachToScene(scene);
+        installGlobalShortcuts(scene);
 
         primaryStage.setTitle("StudySync");
         try (var iconStream = getClass().getResourceAsStream("/icon.png")) {
@@ -194,19 +255,98 @@ public class StudySyncUI {
         }
 
         primaryStage.setScene(scene);
-        primaryStage.setWidth(DEFAULT_WINDOW_WIDTH);
-        primaryStage.setHeight(DEFAULT_WINDOW_HEIGHT);
+        primaryStage.setWidth(bounds.width());
+        primaryStage.setHeight(bounds.height());
         primaryStage.setMinWidth(900);
         primaryStage.setMinHeight(600);
-        primaryStage.centerOnScreen();
+        if (bounds.x() != null && bounds.y() != null && isPointVisibleOnScreen(bounds.x(), bounds.y())) {
+            primaryStage.setX(bounds.x());
+            primaryStage.setY(bounds.y());
+        } else {
+            primaryStage.centerOnScreen();
+        }
+        primaryStage.setMaximized(bounds.maximized());
+        trackWindowBounds(primaryStage);
         primaryStage.show();
 
+        refreshActiveSessionPill();
         resolveDriveSyncOnStartup();
         // When Drive is disabled/signed out, resolveDriveSyncOnStartup() already ran maintenance
         // and refreshed the active tab once; only kick off an initial refresh if maintenance is async/deferred.
         if (!startupMaintenanceComplete) {
             refreshSelectedPanel();
         }
+    }
+
+    private Tab registerTab(String id, String title, String icon) {
+        Tab tab = new Tab(title);
+        tab.setGraphic(TaskStyleUtils.iconLabel(icon, 14));
+        tabsById.put(id, tab);
+        tabIds.put(tab, id);
+        return tab;
+    }
+
+    private void trackWindowBounds(Stage stage) {
+        stage.widthProperty().addListener((obs, oldW, newW) -> {
+            if (!stage.isMaximized() && newW != null && newW.doubleValue() >= 600) {
+                lastNormalWidth = newW.doubleValue();
+            }
+        });
+        stage.heightProperty().addListener((obs, oldH, newH) -> {
+            if (!stage.isMaximized() && newH != null && newH.doubleValue() >= 400) {
+                lastNormalHeight = newH.doubleValue();
+            }
+        });
+        stage.xProperty().addListener((obs, oldX, newX) -> {
+            if (!stage.isMaximized() && newX != null && Double.isFinite(newX.doubleValue())) {
+                lastNormalX = newX.doubleValue();
+            }
+        });
+        stage.yProperty().addListener((obs, oldY, newY) -> {
+            if (!stage.isMaximized() && newY != null && Double.isFinite(newY.doubleValue())) {
+                lastNormalY = newY.doubleValue();
+            }
+        });
+    }
+
+    private static boolean isPointVisibleOnScreen(double x, double y) {
+        for (Screen screen : Screen.getScreens()) {
+            Rectangle2D visual = screen.getVisualBounds();
+            if (x >= visual.getMinX() - 100 && x <= visual.getMaxX() - 100
+                    && y >= visual.getMinY() - 50 && y <= visual.getMaxY() - 50) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Persists window bounds and maximized state to {@link UiPreferences}. */
+    public void saveWindowState(Stage stage) {
+        if (stage == null) {
+            return;
+        }
+        boolean maximized = stage.isMaximized();
+        double width = maximized ? lastNormalWidth : stage.getWidth();
+        double height = maximized ? lastNormalHeight : stage.getHeight();
+        Double x = maximized ? lastNormalX : stage.getX();
+        Double y = maximized ? lastNormalY : stage.getY();
+        uiPreferences.setWindowBounds(width, height, x, y, maximized);
+    }
+
+    public void styleDialogPane(DialogPane pane) {
+        themeManager.styleDialogPane(pane);
+    }
+
+    public ModalManager getModalManager() {
+        return modalManager;
+    }
+
+    public ToastHost getToastHost() {
+        return toastHost;
+    }
+
+    public ThemeManager getThemeManager() {
+        return themeManager;
     }
 
     private RefreshablePanel ensureTabInitialized(Tab tab) {
@@ -236,11 +376,39 @@ public class StudySyncUI {
     }
 
     private void restoreTabOrder() {
-        tabPane.getTabs().addAll(panelFactories.keySet());
+        tabPane.getTabs().clear();
+        for (String id : uiPreferences.getTabOrder()) {
+            Tab tab = tabsById.get(id);
+            if (tab != null) {
+                tabPane.getTabs().add(tab);
+            }
+        }
+        for (Tab tab : panelFactories.keySet()) {
+            if (!tabPane.getTabs().contains(tab)) {
+                tabPane.getTabs().add(tab);
+            }
+        }
     }
 
-    private void setupTabDragAndDrop() {
+    private void persistTabOrder() {
+        List<String> order = new ArrayList<>();
+        for (Tab tab : tabPane.getTabs()) {
+            String id = tabIds.get(tab);
+            if (id != null) {
+                order.add(id);
+            }
+        }
+        uiPreferences.setTabOrder(order);
+    }
+
+    private void setupTabReordering() {
         tabPane.setOnKeyPressed((KeyEvent event) -> {
+            if (modalManager != null && modalManager.isOpen()) {
+                return;
+            }
+            if (tabPane.getScene() != null && tabPane.getScene().getFocusOwner() instanceof TextInputControl) {
+                return;
+            }
             Tab selectedTab = tabPane.getSelectionModel().getSelectedItem();
             if (selectedTab == null || !event.isControlDown()) {
                 return;
@@ -258,54 +426,294 @@ public class StudySyncUI {
                 tabPane.getTabs().remove(currentIndex);
                 tabPane.getTabs().add(newIndex, selectedTab);
                 tabPane.getSelectionModel().select(selectedTab);
+                persistTabOrder();
                 event.consume();
             }
         });
     }
 
+    private void installGlobalShortcuts(Scene scene) {
+        scene.addEventFilter(KeyEvent.KEY_PRESSED, event -> {
+            if (modalManager != null && modalManager.isOpen()) {
+                return;
+            }
+            if (!event.isShortcutDown() && !event.isControlDown()) {
+                return;
+            }
+            if (event.isAltDown() || event.isShiftDown()) {
+                return;
+            }
+            KeyCode code = event.getCode();
+            if (code == KeyCode.DIGIT1 || code == KeyCode.NUMPAD1) {
+                selectVisualTab(0);
+                event.consume();
+            } else if (code == KeyCode.DIGIT2 || code == KeyCode.NUMPAD2) {
+                selectVisualTab(1);
+                event.consume();
+            } else if (code == KeyCode.DIGIT3 || code == KeyCode.NUMPAD3) {
+                selectVisualTab(2);
+                event.consume();
+            } else if (code == KeyCode.DIGIT4 || code == KeyCode.NUMPAD4) {
+                selectVisualTab(3);
+                event.consume();
+            } else if (code == KeyCode.P) {
+                showProfileWindow();
+                event.consume();
+            } else if (code == KeyCode.N) {
+                RefreshablePanel panel = ensureTabInitialized(tabPane.getSelectionModel().getSelectedItem());
+                if (panel != null) {
+                    panel.onNewAction();
+                }
+                event.consume();
+            } else if (code == KeyCode.F) {
+                RefreshablePanel panel = ensureTabInitialized(tabPane.getSelectionModel().getSelectedItem());
+                if (panel != null) {
+                    panel.onSearchAction();
+                }
+                event.consume();
+            }
+        });
+    }
+
+    private void selectVisualTab(int index) {
+        if (tabPane != null && index >= 0 && index < tabPane.getTabs().size()) {
+            tabPane.getSelectionModel().select(index);
+        }
+    }
+
     private HBox createHeader() {
-        HBox header = new HBox();
-        header.setPadding(new Insets(10, 15, 10, 15));
+        HBox header = new HBox(10);
         header.setAlignment(Pos.CENTER_LEFT);
-        header.setStyle("-fx-background-color: linear-gradient(to right, #3498db, #2980b9); "
-                + "-fx-border-color: #2980b9; -fx-border-width: 0 0 2 0;");
+        header.getStyleClass().add("app-header");
 
         Label appTitle = new Label("StudySync");
-        TaskStyleUtils.textColor(appTitle, "#ffffff");
+        appTitle.getStyleClass().add("app-header-title");
         TaskStyleUtils.fontBold(appTitle, 20);
+        TaskStyleUtils.textColor(appTitle, "#ffffff");
 
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
 
-        Button profileButton = new Button("Profile");
-        profileButton.setGraphic(TaskStyleUtils.iconLabel("\u263B", 14));
-        profileButton.setStyle("-fx-background-color: rgba(255,255,255,0.2); -fx-text-fill: white; "
-                + "-fx-border-color: rgba(255,255,255,0.5); -fx-border-radius: 5; -fx-background-radius: 5; "
-                + "-fx-font-weight: bold;");
-        profileButton.setOnMouseEntered(e -> profileButton.setStyle("-fx-background-color: rgba(255,255,255,0.3); "
-                + "-fx-text-fill: white; -fx-border-color: rgba(255,255,255,0.7); -fx-border-radius: 5; "
-                + "-fx-background-radius: 5; -fx-font-weight: bold;"));
-        profileButton.setOnMouseExited(e -> profileButton.setStyle("-fx-background-color: rgba(255,255,255,0.2); "
-                + "-fx-text-fill: white; -fx-border-color: rgba(255,255,255,0.5); -fx-border-radius: 5; "
-                + "-fx-background-radius: 5; -fx-font-weight: bold;"));
-        profileButton.setOnAction(e -> showProfileWindow());
+        activeSessionPill = createActiveSessionPill();
 
         syncStatusBadge = new Button();
-        syncStatusBadge.setStyle(syncBadgeStyle("white"));
+        syncStatusBadge.getStyleClass().add("header-pill");
         syncStatusBadge.setTooltip(new Tooltip(
                 "Shows whether this device or Google Drive holds the most up-to-date database. Click to re-check."));
         syncStatusBadge.setOnAction(e -> refreshSyncStatusBadge());
         setSyncBadgeVisible(false);
 
-        header.setSpacing(12);
-        header.getChildren().addAll(appTitle, spacer, syncStatusBadge, profileButton);
+        themeToggleButton = new Button();
+        themeToggleButton.getStyleClass().add("header-btn");
+        themeToggleButton.setAccessibleText("Switch application theme");
+        themeToggleButton.setOnAction(e -> themeManager.cycleThemeMode());
+        updateThemeToggleButton(themeManager.getThemeMode());
+        themeManager.themeModeProperty().addListener((obs, oldMode, newMode) -> updateThemeToggleButton(newMode));
+
+        Button profileButton = new Button("Profile");
+        profileButton.setGraphic(TaskStyleUtils.iconLabel("\u263B", 14));
+        profileButton.getStyleClass().add("header-btn");
+        profileButton.setTooltip(new Tooltip("Profile & Analytics (Ctrl+P)"));
+        profileButton.setOnAction(e -> showProfileWindow());
+
+        header.getChildren().addAll(appTitle, spacer, activeSessionPill, syncStatusBadge,
+                themeToggleButton, profileButton);
         return header;
     }
 
-    private static String syncBadgeStyle(String textColor) {
-        return "-fx-background-color: rgba(255,255,255,0.15); -fx-background-radius: 12; "
-                + "-fx-padding: 4 10 4 10; -fx-font-weight: bold; -fx-font-size: 12px; "
-                + "-fx-text-fill: " + textColor + ";";
+    private HBox createActiveSessionPill() {
+        activeSessionJumpBtn = new Button();
+        activeSessionJumpBtn.getStyleClass().add("header-session-jump");
+        activeSessionJumpBtn.setAccessibleText("Jump to active study session");
+        activeSessionJumpBtn.setOnAction(e -> jumpToActiveSession());
+
+        Button stopBtn = new Button("Stop");
+        stopBtn.getStyleClass().add("header-session-stop");
+        stopBtn.setAccessibleText("Stop active study session");
+        stopBtn.setOnAction(e -> stopActiveSessionFromHeader(null));
+
+        HBox pill = new HBox(6, activeSessionJumpBtn, stopBtn);
+        pill.setAlignment(Pos.CENTER_LEFT);
+        pill.getStyleClass().add("header-session-pill");
+        pill.setVisible(false);
+        pill.setManaged(false);
+        return pill;
+    }
+
+    private void updateThemeToggleButton(UiPreferences.ThemeMode mode) {
+        if (themeToggleButton == null) {
+            return;
+        }
+        UiPreferences.ThemeMode effective = mode != null ? mode : UiPreferences.ThemeMode.SYSTEM;
+        String icon = switch (effective) {
+            case SYSTEM -> "\u25D0";
+            case LIGHT -> "\u2600";
+            case DARK -> "\u263E";
+        };
+        themeToggleButton.setGraphic(TaskStyleUtils.iconLabel(icon, 13));
+        themeToggleButton.setText(effective.getDisplayName());
+        themeToggleButton.setTooltip(new Tooltip("Theme: " + effective.getDisplayName() + " (click to cycle)"));
+    }
+
+    /** Refreshes the persistent header active-session pill from {@link StudyService#getActiveSession()}. */
+    public void refreshActiveSessionPill() {
+        if (activeSessionPill == null) {
+            return;
+        }
+        StudySession active = studyService.getActiveSession().filter(StudySession::isActive).orElse(null);
+        headerActiveSession = active;
+        boolean visible = active != null;
+        activeSessionPill.setVisible(visible);
+        activeSessionPill.setManaged(visible);
+        if (!visible) {
+            lastHeaderSessionLabel = null;
+            stopHeaderSessionTimer();
+            return;
+        }
+        updateHeaderSessionText();
+        ensureHeaderSessionTimerRunning();
+    }
+
+    private void ensureHeaderSessionTimerRunning() {
+        if (headerSessionTimer != null) {
+            return;
+        }
+        headerSessionTimer = new Timeline(new KeyFrame(Duration.seconds(1), e -> updateHeaderSessionText()));
+        headerSessionTimer.setCycleCount(Timeline.INDEFINITE);
+        headerSessionTimer.play();
+    }
+
+    private void stopHeaderSessionTimer() {
+        if (headerSessionTimer != null) {
+            headerSessionTimer.stop();
+            headerSessionTimer = null;
+        }
+    }
+
+    private void updateHeaderSessionText() {
+        if (headerActiveSession == null || !headerActiveSession.isActive()) {
+            refreshActiveSessionPill();
+            return;
+        }
+        headerActiveSession.updateRealTimeProgress();
+        int elapsed = headerActiveSession.getCurrentElapsedMinutes();
+        int hours = elapsed / 60;
+        int minutes = elapsed % 60;
+        String elapsedText = hours > 0 ? String.format("%dh %02dm", hours, minutes) : minutes + "m";
+        String linkSummary = resolveSessionLinkSummary(headerActiveSession);
+        String truncatedLink = truncateLink(linkSummary, 28);
+        String label = truncatedLink != null
+                ? "\u231A " + elapsedText + " · " + truncatedLink
+                : "\u231A Session " + elapsedText;
+        if (!label.equals(lastHeaderSessionLabel)) {
+            activeSessionJumpBtn.setText(label);
+            String tooltipText = linkSummary != null
+                    ? "Active session (" + elapsedText + "): " + linkSummary + " — click to open live notes"
+                    : "Active study session (" + elapsedText + ") — click to open live notes";
+            activeSessionJumpBtn.setTooltip(new Tooltip(tooltipText));
+            lastHeaderSessionLabel = label;
+        }
+    }
+
+    private static String resolveSessionLinkSummary(StudySession session) {
+        String goalText = session.getGoalId() != null
+                ? StudyGoal.findById(session.getGoalId()).map(StudyGoal::getDescription).orElse(null)
+                : null;
+        String taskText = session.getTaskId() != null
+                ? Task.findById(session.getTaskId()).map(Task::getTitle).orElse(null)
+                : null;
+        if (taskText != null && !taskText.isBlank() && goalText != null && !goalText.isBlank()) {
+            return taskText.trim() + " · " + goalText.trim();
+        }
+        if (goalText != null && !goalText.isBlank()) {
+            return goalText.trim();
+        }
+        if (taskText != null && !taskText.isBlank()) {
+            return taskText.trim();
+        }
+        return null;
+    }
+
+    private static String truncateLink(String text, int maxCodePoints) {
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        String singleLine = text.replaceAll("\\s+", " ").trim();
+        if (singleLine.codePointCount(0, singleLine.length()) <= maxCodePoints) {
+            return singleLine;
+        }
+        return singleLine.substring(0, singleLine.offsetByCodePoints(0, maxCodePoints - 1)) + "\u2026";
+    }
+
+    private void jumpToActiveSession() {
+        StudyPlannerPanel planner = selectAndGetPlanner();
+        if (planner != null) {
+            planner.focusLiveSessionNotes();
+        }
+    }
+
+    private void stopActiveSessionFromHeader(Runnable onEnded) {
+        StudyPlannerPanel planner = selectAndGetPlanner();
+        if (planner != null) {
+            planner.openEndSessionModal(() -> {
+                refreshActiveSessionPill();
+                if (onEnded != null) {
+                    onEnded.run();
+                }
+            }, this::refreshActiveSessionPill);
+        }
+    }
+
+    private StudyPlannerPanel selectAndGetPlanner() {
+        Tab plannerTab = tabsById.get(UiPreferences.TAB_PLANNER);
+        if (plannerTab == null) {
+            return null;
+        }
+        RefreshablePanel panel = ensureTabInitialized(plannerTab);
+        if (tabPane.getSelectionModel().getSelectedItem() != plannerTab) {
+            tabPane.getSelectionModel().select(plannerTab);
+        }
+        return panel instanceof StudyPlannerPanel planner ? planner : null;
+    }
+
+    /** Returns {@code true} when a study session is currently active. */
+    public boolean hasActiveSession() {
+        Tab plannerTab = tabsById.get(UiPreferences.TAB_PLANNER);
+        RefreshablePanel initialized = plannerTab != null ? panelMap.get(plannerTab) : null;
+        if (initialized instanceof StudyPlannerPanel planner) {
+            return planner.hasActiveSession();
+        }
+        return studyService.getActiveSession().filter(StudySession::isActive).isPresent();
+    }
+
+    /**
+     * Handles the 3-way active-session check before delegating to the normal close/Drive exit flow.
+     *
+     * @param continueExit   normal exit continuation (flush + Drive/local save + {@code Platform.exit()})
+     * @param promptSupplier supplies the user's choice when an active session is running
+     */
+    public void handleWindowClose(Runnable continueExit, Supplier<ActiveSessionCloseChoice> promptSupplier) {
+        if (!hasActiveSession()) {
+            continueExit.run();
+            return;
+        }
+        ActiveSessionCloseChoice choice = promptSupplier != null
+                ? promptSupplier.get() : ActiveSessionCloseChoice.CANCEL;
+        if (choice == null || choice == ActiveSessionCloseChoice.CANCEL) {
+            return;
+        }
+        if (choice == ActiveSessionCloseChoice.STOP_AND_FINISH) {
+            stopActiveSessionFromHeader(continueExit);
+        } else if (choice == ActiveSessionCloseChoice.KEEP_RUNNING) {
+            if (flushPendingChanges()) {
+                continueExit.run();
+            }
+        }
+    }
+
+    /** Stops background FX timelines cleanly before shutdown. */
+    public void stopBackgroundTimers() {
+        stopHeaderSessionTimer();
     }
 
     /** Re-checks Drive sync state and resumes maintenance after a startup conflict is resolved. */
@@ -315,13 +723,14 @@ public class StudySyncUI {
         int generation = ++syncBadgeGeneration;
         syncStatusBadge.setText("Checking sync…");
         syncStatusBadge.setGraphic(null);
+        syncStatusBadge.getStyleClass().removeAll("header-pill-success", "header-pill-warning");
         setSyncBadgeVisible(true);
         CompletableFuture.supplyAsync(googleDriveService::checkSyncStatus)
                 .whenComplete((status, error) -> Platform.runLater(() -> {
                     if (generation != syncBadgeGeneration) {
                         return;
                     }
-                    GoogleDriveService.SyncStatus resolvedStatus = error != null
+                    GoogleDriveService.SyncStatus resolvedStatus = (error != null || status == null)
                             ? GoogleDriveService.SyncStatus.UNKNOWN : status;
                     applySyncStatusBadge(resolvedStatus);
                     switch (resolvedStatus) {
@@ -343,19 +752,23 @@ public class StudySyncUI {
         }
         String icon;
         String text;
-        String color;
+        String pillAccentClass = null;
+        String iconColor = "#ffffff";
         switch (status) {
-            case UP_TO_DATE -> { icon = "\u2713"; text = "In sync"; color = "#b9f6ca"; }
-            case LOCAL_NEWER -> { icon = "\u2191"; text = "Local is newer"; color = "white"; }
-            case DRIVE_NEWER -> { icon = "\u2193"; text = "Drive is newer"; color = "white"; }
-            case CONFLICT -> { icon = "\u26A0"; text = "Sync conflict"; color = "#ffe082"; }
-            default -> { icon = "?"; text = "Sync unknown"; color = "white"; }
+            case UP_TO_DATE -> { icon = "\u2713"; text = "In sync"; pillAccentClass = "header-pill-success"; iconColor = "#b9f6ca"; }
+            case LOCAL_NEWER -> { icon = "\u2191"; text = "Local is newer"; }
+            case DRIVE_NEWER -> { icon = "\u2193"; text = "Drive is newer"; }
+            case CONFLICT -> { icon = "\u26A0"; text = "Sync conflict"; pillAccentClass = "header-pill-warning"; iconColor = "#ffe082"; }
+            default -> { icon = "?"; text = "Sync unknown"; }
+        }
+        syncStatusBadge.getStyleClass().removeAll("header-pill-success", "header-pill-warning");
+        if (pillAccentClass != null) {
+            syncStatusBadge.getStyleClass().add(pillAccentClass);
         }
         Label iconLabel = TaskStyleUtils.iconLabel(icon, 12);
-        TaskStyleUtils.textColor(iconLabel, color.equals("white") ? "#ffffff" : color);
+        TaskStyleUtils.textColor(iconLabel, iconColor);
         syncStatusBadge.setGraphic(iconLabel);
         syncStatusBadge.setText(text);
-        syncStatusBadge.setStyle(syncBadgeStyle(color));
         setSyncBadgeVisible(true);
     }
 
@@ -456,6 +869,7 @@ public class StudySyncUI {
         alert.setTitle(title);
         alert.setHeaderText(title);
         alert.setContentText(message);
+        styleDialogPane(alert.getDialogPane());
         alert.show();
     }
 
@@ -500,10 +914,11 @@ public class StudySyncUI {
         }
 
         profilePanel = new ProfileViewPanel(
-                studyService, dateTimeService, scoringService, googleDriveService, uiExecutor);
+                studyService, dateTimeService, scoringService, googleDriveService,
+                uiExecutor, themeManager, toastHost);
 
         Scene profileScene = new Scene(profilePanel, 1000, 700);
-        profileScene.getStylesheets().add(getClass().getResource("/styles.css").toExternalForm());
+        themeManager.registerScene(profileScene);
 
         profileStage.setScene(profileScene);
         // Drive actions (upload/download/sign-in) happen in the Profile window,
@@ -523,17 +938,14 @@ public class StudySyncUI {
     }
 
     private void showModal(Node content) {
-        if (overlayLayer != null) {
-            overlayLayer.getChildren().clear();
-            overlayLayer.getChildren().add(content);
-            overlayLayer.setVisible(true);
+        if (modalManager != null) {
+            modalManager.show(content);
         }
     }
 
     private void closeModal() {
-        if (overlayLayer != null) {
-            overlayLayer.setVisible(false);
-            overlayLayer.getChildren().clear();
+        if (modalManager != null) {
+            modalManager.closeTop();
         }
     }
 }

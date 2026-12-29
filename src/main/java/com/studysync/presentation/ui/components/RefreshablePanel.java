@@ -16,4 +16,12 @@ public interface RefreshablePanel {
     default boolean flushPendingChanges() {
         return true;
     }
+
+    /** Context-aware primary creation shortcut ({@code Ctrl+N}) for the active tab. */
+    default void onNewAction() {
+    }
+
+    /** Context-aware search focus shortcut ({@code Ctrl+F}) for the active tab. */
+    default void onSearchAction() {
+    }
 }
