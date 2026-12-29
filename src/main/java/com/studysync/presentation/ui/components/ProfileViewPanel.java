@@ -8,6 +8,7 @@ import com.studysync.domain.service.ScoringService;
 import com.studysync.domain.entity.StudySession;
 import com.studysync.domain.entity.StudyGoal;
 import com.studysync.integration.drive.GoogleDriveService;
+import com.studysync.presentation.ui.UiExecutor;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -24,6 +25,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.stream.Collectors;
 
 /**
@@ -36,7 +38,11 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
     private final DateTimeService dateTimeService;
     private final ScoringService scoringService;
     private final GoogleDriveService googleDriveService;
+    private final Executor backgroundExecutor;
     private volatile GoogleDriveService.SyncStatus lastKnownSyncStatus = GoogleDriveService.SyncStatus.UNKNOWN;
+    private int analyticsLoadGeneration;
+    private int driveCheckGeneration;
+    private List<StudyGoal> cachedGoalHistory = List.of();
     
     // UI Components for dynamic updates
     /** Size of the analytics window, in days. Used for both the score and the off-day count. */
@@ -44,9 +50,12 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
 
     private VBox statsContainer;
     private VBox chartsContainer;
+    private Label goalHistoryCountLabel;
+    private VBox recentGoalsContainer;
     private Label profileSummaryLabel;
     private ProgressBar productivityRating;
     private Label productivityLabel;
+    private Label analyticsLoadingLabel;
     private Label driveStatusLabel;
     private Label driveHintLabel;
     private Label driveActionStatusLabel;
@@ -58,10 +67,17 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
     
     public ProfileViewPanel(StudyService studyService, DateTimeService dateTimeService,
                            ScoringService scoringService, GoogleDriveService googleDriveService) {
+        this(studyService, dateTimeService, scoringService, googleDriveService, UiExecutor.shared());
+    }
+
+    public ProfileViewPanel(StudyService studyService, DateTimeService dateTimeService,
+                           ScoringService scoringService, GoogleDriveService googleDriveService,
+                           Executor backgroundExecutor) {
         this.studyService = studyService;
         this.dateTimeService = dateTimeService;
         this.scoringService = scoringService;
         this.googleDriveService = googleDriveService;
+        this.backgroundExecutor = backgroundExecutor != null ? backgroundExecutor : UiExecutor.shared();
         
         // Create main content container
         VBox mainContent = new VBox(20);
@@ -77,7 +93,6 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         this.getStyleClass().add("tab-content-area");
         
         initializeComponents(mainContent);
-        updateDisplay();
     }
 
     private void initializeComponents(VBox mainContent) {
@@ -85,6 +100,15 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         Label headerLabel = new Label("Study Profile & Analytics");
         headerLabel.setGraphic(TaskStyleUtils.iconLabel("\u2606", 24));
         TaskStyleUtils.fontBold(headerLabel, 24);
+        analyticsLoadingLabel = new Label("Loading analytics…");
+        TaskStyleUtils.fontItalic(analyticsLoadingLabel, 12);
+        TaskStyleUtils.textColor(analyticsLoadingLabel, TaskStyleUtils.COLOR_MUTED);
+        analyticsLoadingLabel.setVisible(false);
+        analyticsLoadingLabel.setManaged(false);
+        Region headerSpacer = new Region();
+        HBox.setHgrow(headerSpacer, Priority.ALWAYS);
+        HBox headerRow = new HBox(12, headerLabel, headerSpacer, analyticsLoadingLabel);
+        headerRow.setAlignment(Pos.CENTER_LEFT);
         
         VBox driveSyncSection = createDriveSyncSection();
         
@@ -100,7 +124,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         // Charts section
         VBox chartsSection = createChartsSection();
         
-        mainContent.getChildren().addAll(headerLabel, driveSyncSection, profileSection, statsSection,
+        mainContent.getChildren().addAll(headerRow, driveSyncSection, profileSection, statsSection,
                 goalHistorySection, chartsSection);
     }
     
@@ -178,11 +202,11 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         buttonRow.setAlignment(Pos.CENTER_LEFT);
         
         section.getChildren().addAll(title, driveStatusLabel, driveHintLabel, buttonRow, driveActionStatusLabel);
-        refreshDriveSyncState();
         return section;
     }
     
     private void refreshDriveSyncState() {
+        int generation = ++driveCheckGeneration;
         if (googleDriveService == null || !googleDriveService.isIntegrationEnabled()) {
             driveStatusLabel.setText("Google Drive sync is currently disabled. Configure config/google/drive.properties to enable it.");
             driveHintLabel.setText("Once enabled, StudySync will store the H2 database inside a private folder in your Google Drive account.");
@@ -204,8 +228,11 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
             driveStatusLabel.setText("Connected as " + googleDriveService.getSignedInAccountEmail().orElse("Google Account") + ".");
             driveStatusLabel.setGraphic(null);
             driveHintLabel.setText("Checking Google Drive sync status…");
-            CompletableFuture.supplyAsync(googleDriveService::checkSyncStatus)
+            CompletableFuture.supplyAsync(googleDriveService::checkSyncStatus, backgroundExecutor)
                     .whenComplete((status, error) -> Platform.runLater(() -> {
+                        if (generation != driveCheckGeneration) {
+                            return;
+                        }
                         if (error != null) {
                             lastKnownSyncStatus = GoogleDriveService.SyncStatus.UNKNOWN;
                             driveHintLabel.setText("Unable to determine sync status right now.");
@@ -419,18 +446,9 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         sectionTitle.setGraphic(TaskStyleUtils.iconLabel("\u2666", 18));
         TaskStyleUtils.fontBold(sectionTitle, 18);
         
-        List<StudyGoal> allGoals = getSortedGoalHistory("Newest first");
-        long achievedCount = allGoals.stream().filter(StudyGoal::isAchieved).count();
-        long failedCount = allGoals.stream().filter(StudyGoal::isFailed).count();
-        long droppedCount = allGoals.stream().filter(StudyGoal::isDroppedAttempt).count();
-        long activeCount = allGoals.stream()
-            .filter(goal -> goal.getAttemptOutcome() == StudyGoal.AttemptOutcome.PENDING && !goal.isDropped())
-            .count();
-        
-        Label countLabel = new Label("(" + achievedCount + " achieved, "
-                + failedCount + " missed, " + droppedCount + " dropped, " + activeCount + " active)");
-        TaskStyleUtils.fontNormal(countLabel, 14);
-        TaskStyleUtils.textColor(countLabel, "#7f8c8d");
+        goalHistoryCountLabel = new Label();
+        TaskStyleUtils.fontNormal(goalHistoryCountLabel, 14);
+        TaskStyleUtils.textColor(goalHistoryCountLabel, "#7f8c8d");
         
         Button viewAllBtn = new Button("» View All Goals");
         viewAllBtn.getStyleClass().add("btn-success");
@@ -439,14 +457,30 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
         
-        header.getChildren().addAll(sectionTitle, countLabel, spacer, viewAllBtn);
+        header.getChildren().addAll(sectionTitle, goalHistoryCountLabel, spacer, viewAllBtn);
         
-        // Show recent goal activity (last 5 attempts, newest first)
-        VBox recentGoalsContainer = new VBox(8);
-        List<StudyGoal> recentGoals = allGoals.stream()
-            .limit(5)
-            .collect(Collectors.toList());
-        
+        recentGoalsContainer = new VBox(8);
+        section.getChildren().addAll(header, recentGoalsContainer);
+        return section;
+    }
+
+    private void updateGoalHistorySection(List<StudyGoal> goals) {
+        List<StudyGoal> allGoals = goals.stream()
+                .sorted(goalHistoryComparator("Newest first"))
+                .collect(Collectors.toList());
+        cachedGoalHistory = allGoals;
+
+        long achievedCount = allGoals.stream().filter(StudyGoal::isAchieved).count();
+        long failedCount = allGoals.stream().filter(StudyGoal::isFailed).count();
+        long droppedCount = allGoals.stream().filter(StudyGoal::isDroppedAttempt).count();
+        long activeCount = allGoals.stream()
+                .filter(goal -> goal.getAttemptOutcome() == StudyGoal.AttemptOutcome.PENDING && !goal.isDropped())
+                .count();
+        goalHistoryCountLabel.setText("(" + achievedCount + " achieved, "
+                + failedCount + " missed, " + droppedCount + " dropped, " + activeCount + " active)");
+
+        recentGoalsContainer.getChildren().clear();
+        List<StudyGoal> recentGoals = allGoals.stream().limit(5).toList();
         if (recentGoals.isEmpty()) {
             Label noGoalsLabel = new Label("No goals recorded yet.");
             TaskStyleUtils.fontNormal(noGoalsLabel, 12);
@@ -457,12 +491,9 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
             Label recentLabel = new Label("Recent Goal Activity:");
             TaskStyleUtils.fontSemiBold(recentLabel, 12);
             recentGoalsContainer.getChildren().add(recentLabel);
-            
             for (StudyGoal goal : recentGoals) {
-                HBox goalItem = createGoalHistoryItem(goal, false);
-                recentGoalsContainer.getChildren().add(goalItem);
+                recentGoalsContainer.getChildren().add(createGoalHistoryItem(goal, false));
             }
-            
             if (allGoals.size() > 5) {
                 Label moreLabel = new Label("... and " + (allGoals.size() - 5)
                         + " more. Click 'View All Goals' to filter and sort them.");
@@ -471,9 +502,6 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
                 recentGoalsContainer.getChildren().add(moreLabel);
             }
         }
-        
-        section.getChildren().addAll(header, recentGoalsContainer);
-        return section;
     }
     
     private HBox createGoalHistoryItem(StudyGoal goal, boolean detailed) {
@@ -526,7 +554,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         content.setPrefWidth(720);
         content.setPrefHeight(560);
         
-        List<StudyGoal> allGoals = studyService.getStudyGoals();
+        List<StudyGoal> allGoals = !cachedGoalHistory.isEmpty() ? cachedGoalHistory : studyService.getStudyGoals();
         
         if (allGoals.isEmpty()) {
             Label noGoalsLabel = new Label("No goals recorded yet.");
@@ -605,12 +633,6 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         for (StudyGoal goal : visibleGoals) {
             goalsContainer.getChildren().add(createGoalHistoryItem(goal, true));
         }
-    }
-
-    private List<StudyGoal> getSortedGoalHistory(String sort) {
-        return studyService.getStudyGoals().stream()
-            .sorted(goalHistoryComparator(sort))
-            .collect(Collectors.toList());
     }
 
     private boolean matchesGoalHistoryFilter(StudyGoal goal, String filter) {
@@ -751,7 +773,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         return card;
     }
     
-    private void updateStatsCards(ScoreBreakdown score) {
+    private void updateStatsCards(ScoreBreakdown score, int streak) {
         try {
 
             // Create stat cards
@@ -779,7 +801,6 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
             VBox efficiencyCard = createStatCard("Efficiency",
                     String.format("%.1f", score.pointsPerHour()),
                     "Points per hour", "#8e44ad");
-            int streak = scoringService.getStudyStreak();
             VBox streakCard = createStatCard("Study Streak", streak + (streak == 1 ? " day" : " days"),
                     "Consecutive days (off days skipped)", "#e67e22");
 
@@ -789,7 +810,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
             statsContainer.getChildren().addAll(row1, row2);
             
         } catch (Exception e) {
-            System.err.println("Error updating stats cards: " + e.getMessage());
+            logger.warn("Error updating stats cards", e);
             statsContainer.getChildren().clear();
             Label errorLabel = new Label("Unable to load statistics");
             TaskStyleUtils.textColor(errorLabel, "#e74c3c");
@@ -797,14 +818,14 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         }
     }
     
-    private void updateCharts() {
+    private void updateCharts(Map<LocalDate, List<StudySession>> sessionsByDate) {
         try {
             // Charts plot raw per-day values, including days marked off - only the
             // aggregate scores above exclude them.
             chartsContainer.getChildren().clear();
             
             // Focus level trend chart
-            LineChart<String, Number> focusChart = createFocusTrendChart();
+            LineChart<String, Number> focusChart = createFocusTrendChart(sessionsByDate);
             VBox focusChartBox = new VBox(10);
             focusChartBox.getStyleClass().add("section-card");
             focusChartBox.setPadding(new Insets(15));
@@ -814,7 +835,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
             focusChartBox.getChildren().addAll(focusChartTitle, focusChart);
             
             // Daily productivity chart
-            BarChart<String, Number> productivityChart = createDailyProductivityChart();
+            BarChart<String, Number> productivityChart = createDailyProductivityChart(sessionsByDate);
             VBox productivityChartBox = new VBox(10);
             productivityChartBox.getStyleClass().add("section-card");
             productivityChartBox.setPadding(new Insets(15));
@@ -826,14 +847,14 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
             chartsContainer.getChildren().addAll(focusChartBox, productivityChartBox);
             
         } catch (Exception e) {
-            System.err.println("Error creating charts: " + e.getMessage());
+            logger.warn("Error creating charts", e);
             Label errorLabel = new Label("Unable to load charts");
             TaskStyleUtils.textColor(errorLabel, "#e74c3c");
             chartsContainer.getChildren().add(errorLabel);
         }
     }
     
-    private LineChart<String, Number> createFocusTrendChart() {
+    private LineChart<String, Number> createFocusTrendChart(Map<LocalDate, List<StudySession>> sessionsMap) {
         CategoryAxis xAxis = new CategoryAxis();
         NumberAxis yAxis = new NumberAxis(1, 5, 1);
         yAxis.setLabel("Focus Level");
@@ -845,9 +866,6 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         
         XYChart.Series<String, Number> series = new XYChart.Series<>();
         series.setName("Focus Level");
-        
-        // Get last 14 days of sessions
-        Map<LocalDate, List<StudySession>> sessionsMap = studyService.getSessionsGroupedByDate(14);
         
         for (int i = 13; i >= 0; i--) {
             LocalDate date = dateTimeService.getCurrentDate().minusDays(i);
@@ -864,7 +882,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         return chart;
     }
     
-    private BarChart<String, Number> createDailyProductivityChart() {
+    private BarChart<String, Number> createDailyProductivityChart(Map<LocalDate, List<StudySession>> sessionsMap) {
         CategoryAxis xAxis = new CategoryAxis();
         NumberAxis yAxis = new NumberAxis();
         yAxis.setLabel("Study Time (hours)");
@@ -876,9 +894,6 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         
         XYChart.Series<String, Number> series = new XYChart.Series<>();
         series.setName("Study Hours");
-        
-        // Get last 7 days of sessions
-        Map<LocalDate, List<StudySession>> sessionsMap = studyService.getSessionsGroupedByDate(7);
         
         for (int i = 6; i >= 0; i--) {
             LocalDate date = dateTimeService.getCurrentDate().minusDays(i);
@@ -946,14 +961,34 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         }
     }
 
+    private record AnalyticsPayload(ScoringService.ProfileSnapshot snapshot, List<StudyGoal> goals) {
+    }
+
     @Override
     public void updateDisplay() {
-        // Computed once: this is a dozen queries including a full goals-table
-        // scan, and both sections below want the identical figures.
-        ScoreBreakdown score = scoringService.scoreForWindow(SCORE_WINDOW_DAYS);
-        updateProfileSummary(score);
-        updateStatsCards(score);
-        updateCharts();
+        int generation = ++analyticsLoadGeneration;
+        analyticsLoadingLabel.setVisible(true);
+        analyticsLoadingLabel.setManaged(true);
+        CompletableFuture.supplyAsync(() -> new AnalyticsPayload(
+                        scoringService.loadProfileSnapshot(SCORE_WINDOW_DAYS),
+                        studyService.getStudyGoals()), backgroundExecutor)
+                .whenComplete((payload, error) -> Platform.runLater(() -> {
+                    if (generation != analyticsLoadGeneration) {
+                        return;
+                    }
+                    analyticsLoadingLabel.setVisible(false);
+                    analyticsLoadingLabel.setManaged(false);
+                    if (error != null || payload == null) {
+                        logger.warn("Unable to load profile analytics", error);
+                        profileSummaryLabel.setText("Unable to load profile analytics.");
+                        return;
+                    }
+                    ScoreBreakdown score = payload.snapshot().score();
+                    updateProfileSummary(score);
+                    updateStatsCards(score, payload.snapshot().streak());
+                    updateGoalHistorySection(payload.goals());
+                    updateCharts(payload.snapshot().recentSessionsByDate());
+                }));
         refreshDriveSyncState();
     }
     

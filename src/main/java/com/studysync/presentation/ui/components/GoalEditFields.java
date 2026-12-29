@@ -32,6 +32,16 @@ final class GoalEditFields {
      * @param defaultDate planned date offered for a new goal
      */
     GoalEditFields(StudyGoal goal, LocalDate defaultDate) {
+        this(goal, defaultDate, LocalDate.now());
+    }
+
+    /**
+     * @param goal        the goal to edit, or {@code null} to plan a new one
+     * @param defaultDate planned date offered for a new goal
+     * @param today       current date from {@code DateTimeService} for disabling past dates
+     */
+    GoalEditFields(StudyGoal goal, LocalDate defaultDate, LocalDate today) {
+        LocalDate effectiveToday = today != null ? today : LocalDate.now();
         boolean isNew = goal == null;
 
         description = new TextArea(isNew || goal.getDescription() == null ? "" : goal.getDescription());
@@ -51,7 +61,7 @@ final class GoalEditFields {
             @Override
             public void updateItem(LocalDate item, boolean empty) {
                 super.updateItem(item, empty);
-                setDisable(empty || item.isBefore(LocalDate.now())); // the service refuses past dates too
+                setDisable(empty || item == null || item.isBefore(effectiveToday)); // the service refuses past dates too
             }
         });
 

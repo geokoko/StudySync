@@ -183,8 +183,6 @@ Use Java 25, as in the source installation instructions above.
     * Initialize the H2 embedded database
     * Launch the application (com.studysync.StudySyncApplication)
 
-> **Compiler warning:** the build reports `JSObject in netscape.javascript has been deprecated and marked for removal` from `ReflectionDiaryPanel`. The diary's rendered view uses that class so a date link can open the day in the editor. It still works on Java 25; it needs replacing before a Java release that removes it.
-
 ### Additional Run Options
 
 * **Fast startup** (skip some initialization):

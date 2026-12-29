@@ -70,16 +70,12 @@ public class TaskService {
                 @Override
                 public void afterCommit() {
                     googleDriveService.markLocalDbDirty();
-                    if (!googleDriveService.saveLocally()) {
-                        logger.warn("Local checkpoint failed after {}", operation);
-                    }
+                    googleDriveService.scheduleLocalCheckpoint(operation);
                 }
             });
         } else {
             googleDriveService.markLocalDbDirty();
-            if (!googleDriveService.saveLocally()) {
-                logger.warn("Local checkpoint failed after {}", operation);
-            }
+            googleDriveService.scheduleLocalCheckpoint(operation);
         }
     }
     
@@ -954,6 +950,10 @@ public class TaskService {
         LocalDate yesterday = today.minusDays(1);
 
         List<Task> activeTasks = Task.findActiveRecurring();
+        if (activeTasks.isEmpty()) {
+            return List.of();
+        }
+        Set<String> handledPairs = StudyGoal.findHandledTaskDatePairs(yesterday, yesterday);
         List<MissedOccurrence> result = new ArrayList<>();
 
         // Deliberately not isRecurringOccurrence(): carry-forward uses a
@@ -978,7 +978,7 @@ public class TaskService {
             }
 
             if (recurringTaskAppliesTo(task, yesterday, anchorMonday)
-                    && !StudyGoal.hasHandledGoalForTaskOccurrence(task.getId(), yesterday)) {
+                    && !handledPairs.contains(task.getId() + "|" + yesterday)) {
                 result.add(new MissedOccurrence(task, yesterday));
             }
         }

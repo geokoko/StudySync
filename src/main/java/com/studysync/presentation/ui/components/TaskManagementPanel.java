@@ -9,16 +9,18 @@ import com.studysync.domain.valueobject.TaskPriority;
 import com.studysync.domain.valueobject.TaskStatus;
 import com.studysync.domain.service.TaskService;
 import com.studysync.domain.service.CategoryService;
+import com.studysync.domain.service.DateTimeService;
 import com.studysync.domain.service.StudyService;
 import com.studysync.domain.service.TaskUpdate;
+import javafx.animation.PauseTransition;
 import javafx.application.HostServices;
 import javafx.css.PseudoClass;
-import javafx.scene.web.WebView;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
+import javafx.util.Duration;
 
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
@@ -37,9 +39,11 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
     private final TaskService taskService;
     private final CategoryService categoryService;
     private final StudyService studyService;
+    private final DateTimeService dateTimeService;
     private final Consumer<Node> showModal;
     private final Runnable closeModal;
     private final HostServices hostServices;
+    private final MarkdownView detailsNotesView;
 
     private final VBox taskList = new VBox(12);
     private final VBox taskDetails = new VBox(12);
@@ -59,12 +63,21 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
     public TaskManagementPanel(TaskService taskService, CategoryService categoryService,
                                StudyService studyService, HostServices hostServices,
                                Consumer<Node> showModal, Runnable closeModal) {
+        this(taskService, categoryService, studyService, new DateTimeService(), hostServices, showModal, closeModal, true);
+    }
+
+    public TaskManagementPanel(TaskService taskService, CategoryService categoryService,
+                               StudyService studyService, DateTimeService dateTimeService,
+                               HostServices hostServices, Consumer<Node> showModal, Runnable closeModal,
+                               boolean loadImmediately) {
         this.taskService = taskService;
         this.categoryService = categoryService;
         this.studyService = studyService;
+        this.dateTimeService = dateTimeService != null ? dateTimeService : new DateTimeService();
         this.showModal = showModal;
         this.closeModal = closeModal;
         this.hostServices = hostServices;
+        this.detailsNotesView = new MarkdownView(this::openValidatedLink, true);
 
         getStyleClass().add("panel-bg");
         setTop(new VBox(buildHeader(), buildToolbar()));
@@ -81,7 +94,24 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         split.setDividerPositions(0.58);
         SplitPane.setResizableWithParent(detailScroll, false);
         setCenter(split);
-        refreshData();
+        if (loadImmediately) {
+            refreshData();
+        }
+    }
+
+    private LocalDate today() {
+        return dateTimeService.getCurrentDate();
+    }
+
+    private void openValidatedLink(String url) {
+        try {
+            String validated = TaskService.validateLinkUrl(url);
+            if (hostServices != null) {
+                hostServices.showDocument(validated);
+            }
+        } catch (Exception ex) {
+            showTaskError(ex);
+        }
     }
 
     // ──────────────────────────────────────────────
@@ -159,7 +189,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         taskRows.clear();
         taskChecks.clear();
         Map<TaskListAgenda.Section, List<TaskListAgenda.Family>> sections =
-                TaskListAgenda.build(LocalDate.now(), tasks, this::matchesFilters);
+                TaskListAgenda.build(today(), tasks, this::matchesFilters);
         if (sections.values().stream().allMatch(List::isEmpty)) {
             taskList.getChildren().add(detailLabel("No tasks match these filters."));
         }
@@ -215,9 +245,10 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
                 + " · " + (task.getPriority() == null ? "No priority" : task.getPriority())
                 + " · " + categoryName(task));
         FlowPane badges = new FlowPane(6, 4, statusBadge(task));
-        if (task.isReminderDue(LocalDate.now())) {
+        LocalDate currentDate = today();
+        if (task.isReminderDue(currentDate)) {
             badges.getChildren().add(TaskStyleUtils.createReminderBadge(
-                    ChronoUnit.DAYS.between(LocalDate.now(), task.getDeadline())));
+                    ChronoUnit.DAYS.between(currentDate, task.getDeadline())));
         }
         // A plain VBox rather than a Button: a Button sizes its graphic without
         // the row's width, so the wrapping labels inflated every row's height.
@@ -323,7 +354,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
             if (!nvl(task.getDescription()).isBlank()) taskDetails.getChildren().add(detailLabel(task.getDescription()));
             taskDetails.getChildren().add(detailLabel("Done when: "
                     + (nvl(task.getDoneCriteria()).isBlank() ? "Not specified" : task.getDoneCriteria())));
-            TaskService.TaskEstimates estimates = taskService.getTaskEstimates(task);
+            TaskService.TaskEstimates estimates = computeEstimatesFromLoadedTasks(task);
             taskDetails.getChildren().addAll(
                     detailLabel("Own estimate: " + (estimates.plannedHours() == null ? "Not set" : estimates.plannedHours() + " h")),
                     detailLabel("Subtasks' total: " + (estimates.subtaskHours() == null ? "Not set" : estimates.subtaskHours() + " h")));
@@ -334,12 +365,8 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
             if (nvl(task.getNotes()).isBlank()) {
                 taskDetails.getChildren().add(detailLabel("No notes yet."));
             } else {
-                WebView notes = new WebView();
-                notes.setMinWidth(0);
-                notes.setMinHeight(160);
-                notes.setPrefHeight(260);
-                notes.getEngine().loadContent(Markdown.page(Markdown.toHtml(task.getNotes())));
-                taskDetails.getChildren().add(notes);
+                detailsNotesView.setMarkdown(task.getNotes());
+                taskDetails.getChildren().add(detailsNotesView);
             }
             taskDetails.getChildren().add(detailHeading("Links"));
             List<TaskLink> links = taskService.getTaskLinks(task);
@@ -445,6 +472,15 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         Label label = new Label(text);
         TaskStyleUtils.fontBold(label, 14);
         return label;
+    }
+
+    private TaskService.TaskEstimates computeEstimatesFromLoadedTasks(Task task) {
+        List<Task> estimated = tasks.stream()
+                .filter(child -> task.getId().equals(child.getParentId()))
+                .filter(child -> child.getStatus() != TaskStatus.CANCELLED && child.getEstimatedHours() != null)
+                .toList();
+        Long sum = estimated.isEmpty() ? null : estimated.stream().mapToLong(Task::getEstimatedHours).sum();
+        return new TaskService.TaskEstimates(task.getEstimatedHours(), sum);
     }
 
     private String taskTitle(Task task) {
@@ -553,7 +589,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
             actions.getChildren().add(planBtn);
         }
 
-        actions.getChildren().add(GoalActions.menu(latest, studyService, LocalDate.now(),
+        actions.getChildren().add(GoalActions.menu(latest, studyService, today(),
                 () -> populateGoalHistory(ownerPane, task)));
 
         VBox header = new VBox(6, title, parentBadge, actions);
@@ -714,7 +750,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         TaskStyleUtils.textColor(taskLabel, "#495057");
         taskLabel.setWrapText(true);
 
-        GoalEditFields fields = new GoalEditFields(existingGoal, LocalDate.now());
+        GoalEditFields fields = new GoalEditFields(existingGoal, today(), today());
 
         Button saveBtn = new Button(isNew ? "Plan Goal" : "Save Goal");
         saveBtn.getStyleClass().add("btn-primary");
@@ -762,9 +798,9 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         TaskStyleUtils.fontNormal(description, 13);
         description.setWrapText(true);
 
-        DatePicker datePicker = new DatePicker(LocalDate.now());
+        DatePicker datePicker = new DatePicker(today());
         datePicker.setMaxWidth(Double.MAX_VALUE);
-        GoalActions.ChecklistChoice checklist = GoalActions.ChecklistChoice.forGoal(goal, datePicker, LocalDate.now());
+        GoalActions.ChecklistChoice checklist = GoalActions.ChecklistChoice.forGoal(goal, datePicker, today());
 
         Button planBtn = new Button("Plan Goal");
         planBtn.getStyleClass().add("btn-orange");
@@ -924,7 +960,8 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         ComboBox<Task> parentCombo = new ComboBox<>();
         parentCombo.setMaxWidth(Double.MAX_VALUE);
         parentCombo.getItems().add(null);
-        parentCombo.getItems().addAll(taskService.getTasks().stream()
+        List<Task> availableTasks = !this.tasks.isEmpty() ? this.tasks : taskService.getTasks();
+        parentCombo.getItems().addAll(availableTasks.stream()
                 .filter(t -> t.getParentId() == null)
                 .filter(t -> isNew || !t.getId().equals(existingTask.getId())).toList());
         parentCombo.setCellFactory(lv -> parentCell());
@@ -945,12 +982,30 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         notesArea.setWrapText(true);
         TitledPane preview = new TitledPane("Read notes", null);
         preview.setExpanded(false);
-        WebView notesView = new WebView();
-        notesView.setPrefHeight(240);
-        Runnable renderNotes = () -> notesView.getEngine().loadContent(Markdown.page(Markdown.toHtml(notesArea.getText())));
-        preview.setContent(notesView);
-        preview.expandedProperty().addListener((obs, before, expanded) -> { if (expanded) renderNotes.run(); });
-        notesArea.textProperty().addListener((obs, before, text) -> { if (preview.isExpanded()) renderNotes.run(); });
+        MarkdownView notesView = new MarkdownView(this::openValidatedLink, true);
+        ScrollPane previewScroll = new ScrollPane(notesView);
+        previewScroll.setFitToWidth(true);
+        previewScroll.setPrefHeight(220);
+        previewScroll.getStyleClass().add("transparent-bg");
+        PauseTransition previewDebounce = new PauseTransition(Duration.millis(250));
+        Runnable renderNotes = () -> notesView.setMarkdown(notesArea.getText());
+        previewDebounce.setOnFinished(e -> {
+            if (preview.isExpanded()) {
+                renderNotes.run();
+            }
+        });
+        preview.setContent(previewScroll);
+        preview.expandedProperty().addListener((obs, before, expanded) -> {
+            if (expanded) {
+                previewDebounce.stop();
+                renderNotes.run();
+            }
+        });
+        notesArea.textProperty().addListener((obs, before, text) -> {
+            if (preview.isExpanded()) {
+                previewDebounce.playFromStart();
+            }
+        });
         TaskLinksEditor linksEditor = new TaskLinksEditor(isNew ? List.of() : taskService.getTaskLinks(existingTask),
                 url -> hostServices.showDocument(TaskService.validateLinkUrl(url)), this::showTaskError);
 
@@ -1044,7 +1099,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
             daysRow.getChildren().add(dayBoxes[i]);
         }
 
-        DatePicker startDatePicker = new DatePicker(isNew ? LocalDate.now() : null);
+        DatePicker startDatePicker = new DatePicker(isNew ? today() : null);
         startDatePicker.setPromptText("Start date");
         startDatePicker.setMaxWidth(Double.MAX_VALUE);
 
@@ -1263,7 +1318,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         dialog.setHeaderText("Pick a new due date.");
         dialog.initOwner(this.getScene() != null ? this.getScene().getWindow() : null);
 
-        DatePicker picker = new DatePicker(LocalDate.now().plusDays(1));
+        DatePicker picker = new DatePicker(today().plusDays(1));
         picker.setMaxWidth(Double.MAX_VALUE);
         dialog.getDialogPane().setContent(picker);
         dialog.getDialogPane().getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);

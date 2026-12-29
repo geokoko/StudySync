@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -122,7 +123,7 @@ class StudyServicePersistenceTest {
         assertEquals(1, activeCount);
 
         verify(googleDriveService).markLocalDbDirty();
-        verify(googleDriveService).saveLocally();
+        verify(googleDriveService).scheduleLocalCheckpoint(any());
     }
 
     @Test
@@ -169,6 +170,13 @@ class StudyServicePersistenceTest {
 
         assertEquals(0L, StudySession.countByGoalId(null));
         assertEquals(0L, StudySession.countByGoalId("no-such-goal"));
+
+        StudyGoal emptyGoal = new StudyGoal("Zero sessions", "task-count");
+        emptyGoal.setDate(LocalDate.of(2026, 3, 28));
+        emptyGoal.save();
+        assertEquals(Map.of(goal.getId(), 3L),
+                StudySession.countByGoalIds(List.of(goal.getId(), emptyGoal.getId(), "no-such-goal")));
+        assertTrue(StudySession.countByGoalIds(List.of()).isEmpty());
     }
 
     @Test
@@ -209,7 +217,7 @@ class StudyServicePersistenceTest {
         assertTrue(stored.getDurationMinutes() >= 0);
 
         verify(googleDriveService).markLocalDbDirty();
-        verify(googleDriveService).saveLocally();
+        verify(googleDriveService).scheduleLocalCheckpoint(any());
     }
 
     @Test
@@ -276,7 +284,7 @@ class StudyServicePersistenceTest {
         assertEquals(1, achievedAttempts);
 
         verify(googleDriveService).markLocalDbDirty();
-        verify(googleDriveService).saveLocally();
+        verify(googleDriveService).scheduleLocalCheckpoint(any());
     }
 
     @Test
@@ -775,7 +783,7 @@ class StudyServicePersistenceTest {
         assertEquals(StudyGoal.AttemptOutcome.ACHIEVED, stored.getAttemptOutcome());
         assertTrue(stored.getCriteria().stream().allMatch(StudyGoal.Criterion::done));
         verify(googleDriveService).markLocalDbDirty();
-        verify(googleDriveService).saveLocally();
+        verify(googleDriveService).scheduleLocalCheckpoint(any());
     }
 
     @Test
@@ -867,7 +875,7 @@ class StudyServicePersistenceTest {
         assertEquals(StudyGoal.AttemptOutcome.ACHIEVED, achieved.getAttemptOutcome());
         assertTrue(achieved.getCriteria().stream().allMatch(StudyGoal.Criterion::done));
         verify(googleDriveService).markLocalDbDirty();
-        verify(googleDriveService).saveLocally();
+        verify(googleDriveService).scheduleLocalCheckpoint(any());
     }
 
     @Test
@@ -1253,6 +1261,7 @@ class StudyServicePersistenceTest {
         }
         verify(googleDriveService, never()).markLocalDbDirty();
         verify(googleDriveService, never()).saveLocally();
+        verify(googleDriveService, never()).scheduleLocalCheckpoint(any());
     }
 
     private void complete(Task task, StudyService.PendingGoalChoice choice) {

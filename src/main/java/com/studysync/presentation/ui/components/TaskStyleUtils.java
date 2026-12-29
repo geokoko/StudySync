@@ -16,6 +16,7 @@ import java.time.LocalDate;
 import java.time.format.TextStyle;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.BiConsumer;
 
 /**
@@ -133,14 +134,38 @@ public final class TaskStyleUtils {
      * worked on, or {@code null} when the session is linked to neither.
      */
     public static Label sessionLinkLabel(StudySession session) {
+        return sessionLinkLabel(session, null, null);
+    }
+
+    /**
+     * Overload that resolves linked goals and tasks from caller-owned maps first so
+     * rendering session cards does not issue N+1 DB lookups. When {@code goalsById}
+     * does not contain a goal (e.g. a goal planned on another date), falls back to
+     * {@link StudyGoal#findById(String)}; when {@code tasksById} is supplied it is
+     * treated as the full task index.
+     */
+    public static Label sessionLinkLabel(StudySession session, Map<String, StudyGoal> goalsById,
+                                         Map<String, Task> tasksById) {
         String text = null;
         if (session.getGoalId() != null) {
-            text = StudyGoal.findById(session.getGoalId())
-                    .map(g -> "Goal: " + g.getDescription()).orElse(null);
+            StudyGoal cachedGoal = goalsById == null ? null : goalsById.get(session.getGoalId());
+            if (cachedGoal != null) {
+                text = "Goal: " + cachedGoal.getDescription();
+            } else {
+                text = StudyGoal.findById(session.getGoalId())
+                        .map(g -> "Goal: " + g.getDescription()).orElse(null);
+            }
         }
         if (text == null && session.getTaskId() != null) {
-            text = Task.findById(session.getTaskId())
-                    .map(t -> "Task: " + t.getTitle()).orElse(null);
+            if (tasksById != null) {
+                Task cachedTask = tasksById.get(session.getTaskId());
+                if (cachedTask != null) {
+                    text = "Task: " + cachedTask.getTitle();
+                }
+            } else {
+                text = Task.findById(session.getTaskId())
+                        .map(t -> "Task: " + t.getTitle()).orElse(null);
+            }
         }
         if (text == null) {
             return null;

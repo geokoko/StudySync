@@ -849,6 +849,63 @@
     -fx-border-color: #9b59b6;
 }
 
+/* NATIVE MARKDOWN VIEW */
+.md-view {
+    -fx-padding: 4 2 4 2;
+}
+
+.md-blockquote {
+    -fx-border-color: transparent transparent transparent #dfe4e8;
+    -fx-border-width: 0 0 0 3;
+    -fx-padding: 2 0 2 12;
+}
+
+.md-code-block {
+    -fx-background-color: #f4f6f8;
+    -fx-background-radius: 4;
+    -fx-border-color: #dfe4e8;
+    -fx-border-radius: 4;
+    -fx-padding: 8 10 8 10;
+}
+
+.md-code-text {
+    -fx-font-family: 'Monospace';
+    -fx-font-size: 12px;
+}
+
+.md-table {
+    -fx-border-color: #dfe4e8;
+    -fx-border-width: 1 0 0 1;
+}
+
+.md-table-header {
+    -fx-background-color: #f8f9fa;
+    -fx-border-color: #dfe4e8;
+    -fx-border-width: 0 1 1 0;
+    -fx-padding: 5 8 5 8;
+}
+
+.md-table-cell {
+    -fx-border-color: #dfe4e8;
+    -fx-border-width: 0 1 1 0;
+    -fx-padding: 5 8 5 8;
+}
+
+.md-feed-entry {
+    -fx-padding: 8 6 12 6;
+    -fx-border-color: transparent transparent #ecf0f1 transparent;
+    -fx-border-width: 0 0 1 0;
+}
+
+.md-date-link {
+    -fx-text-fill: #3498db;
+    -fx-padding: 0;
+}
+
+.md-link {
+    -fx-text-fill: #3498db;
+}
+
 .cal-plan-item.plan-family-header:focused {
     -fx-border-color: #9b59b6;
 }

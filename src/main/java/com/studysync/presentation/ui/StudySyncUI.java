@@ -40,11 +40,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.DependsOn;
 import org.springframework.stereotype.Component;
 
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.function.Supplier;
 
 @Component
 @DependsOn("activeRecordConfig")
@@ -60,14 +61,29 @@ public class StudySyncUI {
     private final DateTimeService dateTimeService;
     private final ScoringService scoringService;
     private final GoogleDriveService googleDriveService;
-    private Map<Tab, RefreshablePanel> panelMap;
+    private final Executor uiExecutor;
+    /** Holds only initialized tabs so hidden tabs never query H2 until first selected. */
+    private Map<Tab, RefreshablePanel> panelMap = new LinkedHashMap<>();
+    private Map<Tab, Supplier<RefreshablePanel>> panelFactories = Map.of();
     private TabPane tabPane;
     private StackPane overlayLayer;
     private Button syncStatusBadge;
+    private Stage profileStage;
+    private ProfileViewPanel profilePanel;
     /** Bumped on every badge update; stale async checks compare against it. FX thread only. */
     private int syncBadgeGeneration;
     /** Deferred startup maintenance runs once, even if sync is checked repeatedly. FX thread only. */
     private boolean startupMaintenanceComplete;
+
+    public StudySyncUI(TaskService taskService,
+                       CategoryService categoryService,
+                       StudyService studyService,
+                       DateTimeService dateTimeService,
+                       ScoringService scoringService,
+                       GoogleDriveService googleDriveService) {
+        this(taskService, categoryService, studyService, dateTimeService, scoringService,
+                googleDriveService, UiExecutor.shared());
+    }
 
     @Autowired
     public StudySyncUI(TaskService taskService,
@@ -75,46 +91,74 @@ public class StudySyncUI {
                        StudyService studyService,
                        DateTimeService dateTimeService,
                        ScoringService scoringService,
-                       GoogleDriveService googleDriveService) {
+                       GoogleDriveService googleDriveService,
+                       UiExecutor uiExecutor) {
+        this(taskService, categoryService, studyService, dateTimeService, scoringService,
+                googleDriveService, (Executor) Objects.requireNonNull(uiExecutor, "uiExecutor"));
+    }
+
+    StudySyncUI(TaskService taskService,
+                CategoryService categoryService,
+                StudyService studyService,
+                DateTimeService dateTimeService,
+                ScoringService scoringService,
+                GoogleDriveService googleDriveService,
+                Executor uiExecutor) {
         this.taskService = Objects.requireNonNull(taskService, "taskService");
         this.categoryService = Objects.requireNonNull(categoryService, "categoryService");
         this.studyService = Objects.requireNonNull(studyService, "studyService");
         this.dateTimeService = Objects.requireNonNull(dateTimeService, "dateTimeService");
         this.scoringService = Objects.requireNonNull(scoringService, "scoringService");
         this.googleDriveService = Objects.requireNonNull(googleDriveService, "googleDriveService");
-
+        this.uiExecutor = Objects.requireNonNull(uiExecutor, "uiExecutor");
     }
 
     public void start(Stage primaryStage, javafx.application.HostServices hostServices) {
         Application.setUserAgentStylesheet(Application.STYLESHEET_MODENA);
-        // Building the panels reads goals; runStartupMaintenance releases the sweep.
+        // Building the initial panel reads goals; runStartupMaintenance releases the sweep.
         studyService.holdOverdueSweep();
-        Map<Tab, RefreshablePanel> panels = new LinkedHashMap<>();
+        panelMap = new LinkedHashMap<>();
+        Map<Tab, Supplier<RefreshablePanel>> factories = new LinkedHashMap<>();
+
         Tab calendarTab = new Tab("Calendar View");
         calendarTab.setGraphic(TaskStyleUtils.iconLabel("\u25A6", 14));
-        panels.put(calendarTab, new CalendarViewPanel(this.studyService, this.taskService, this.scoringService));
+        factories.put(calendarTab, () -> new CalendarViewPanel(this.studyService, this.taskService,
+                this.scoringService, this.dateTimeService, this.uiExecutor, false));
+
         Tab plannerTab = new Tab("Study Planner");
         plannerTab.setGraphic(TaskStyleUtils.iconLabel("\u270E", 14));
-        panels.put(plannerTab, new StudyPlannerPanel(this.studyService, this.dateTimeService, this.taskService,
-                this::showModal, this::closeModal));
+        factories.put(plannerTab, () -> new StudyPlannerPanel(this.studyService, this.dateTimeService,
+                this.taskService, this::showModal, this::closeModal, false));
+
         Tab reflectionTab = new Tab("Reflection Diary");
         reflectionTab.setGraphic(TaskStyleUtils.iconLabel("\u2605", 14));
-        panels.put(reflectionTab, new ReflectionDiaryPanel(this.studyService, this.dateTimeService));
+        factories.put(reflectionTab, () -> new ReflectionDiaryPanel(this.studyService, this.dateTimeService,
+                url -> {
+                    if (hostServices != null) {
+                        hostServices.showDocument(url);
+                    }
+                }, this.uiExecutor));
+
         Tab tasksTab = new Tab("Tasks");
         tasksTab.setGraphic(TaskStyleUtils.iconLabel("\u2611", 14));
-        panels.put(tasksTab, new TaskManagementPanel(this.taskService, this.categoryService,
-                this.studyService, hostServices, this::showModal, this::closeModal));
-        panelMap = Collections.unmodifiableMap(panels);
+        factories.put(tasksTab, () -> new TaskManagementPanel(this.taskService, this.categoryService,
+                this.studyService, this.dateTimeService, hostServices, this::showModal, this::closeModal, false));
+
+        panelFactories = factories;
 
         this.tabPane = new TabPane();
         tabPane.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
-        panelMap.forEach((tab, panel) -> tab.setContent(panel.getView()));
         restoreTabOrder();
+        // Eagerly attach only the initially visible tab; hidden tabs initialize on first selection.
+        ensureTabInitialized(tabPane.getSelectionModel().getSelectedItem());
         Platform.runLater(this::setupTabDragAndDrop);
 
         tabPane.getSelectionModel().selectedItemProperty().addListener((obs, oldTab, newTab) -> {
-            if (newTab != null && panelMap.containsKey(newTab)) {
-                panelMap.get(newTab).updateDisplay();
+            if (newTab != null) {
+                RefreshablePanel panel = ensureTabInitialized(newTab);
+                if (panel != null) {
+                    panel.updateDisplay();
+                }
             }
         });
         // Panels date what they show (today, overdue); redraw the open one when the day changes.
@@ -158,18 +202,41 @@ public class StudySyncUI {
         primaryStage.show();
 
         resolveDriveSyncOnStartup();
-        refreshSelectedPanel();
+        // When Drive is disabled/signed out, resolveDriveSyncOnStartup() already ran maintenance
+        // and refreshed the active tab once; only kick off an initial refresh if maintenance is async/deferred.
+        if (!startupMaintenanceComplete) {
+            refreshSelectedPanel();
+        }
+    }
+
+    private RefreshablePanel ensureTabInitialized(Tab tab) {
+        if (tab == null) {
+            return null;
+        }
+        RefreshablePanel existing = panelMap.get(tab);
+        if (existing != null) {
+            return existing;
+        }
+        Supplier<RefreshablePanel> factory = panelFactories.get(tab);
+        if (factory == null) {
+            return null;
+        }
+        RefreshablePanel created = factory.get();
+        panelMap.put(tab, created);
+        tab.setContent(created.getView());
+        return created;
     }
 
     private void refreshSelectedPanel() {
         Tab selectedTab = tabPane.getSelectionModel().getSelectedItem();
-        if (selectedTab != null && panelMap.containsKey(selectedTab)) {
-            panelMap.get(selectedTab).updateDisplay();
+        RefreshablePanel panel = ensureTabInitialized(selectedTab);
+        if (panel != null) {
+            panel.updateDisplay();
         }
     }
 
     private void restoreTabOrder() {
-        tabPane.getTabs().addAll(panelMap.keySet());
+        tabPane.getTabs().addAll(panelFactories.keySet());
     }
 
     private void setupTabDragAndDrop() {
@@ -418,12 +485,22 @@ public class StudySyncUI {
     }
 
     private void showProfileWindow() {
-        Stage profileStage = new Stage();
+        if (profileStage != null && profileStage.isShowing()) {
+            profileStage.toFront();
+            profileStage.requestFocus();
+            if (profilePanel != null) {
+                profilePanel.updateDisplay();
+            }
+            return;
+        }
+        profileStage = new Stage();
         profileStage.setTitle("Study Profile & Analytics");
-        profileStage.initOwner(tabPane.getScene().getWindow());
+        if (tabPane.getScene() != null && tabPane.getScene().getWindow() != null) {
+            profileStage.initOwner(tabPane.getScene().getWindow());
+        }
 
-        ProfileViewPanel profilePanel = new ProfileViewPanel(
-                studyService, dateTimeService, scoringService, googleDriveService);
+        profilePanel = new ProfileViewPanel(
+                studyService, dateTimeService, scoringService, googleDriveService, uiExecutor);
 
         Scene profileScene = new Scene(profilePanel, 1000, 700);
         profileScene.getStylesheets().add(getClass().getResource("/styles.css").toExternalForm());
@@ -431,7 +508,11 @@ public class StudySyncUI {
         profileStage.setScene(profileScene);
         // Drive actions (upload/download/sign-in) happen in the Profile window,
         // so re-check once it closes and resume any deferred maintenance when safe.
-        profileStage.setOnHidden(e -> refreshSyncStatusBadge());
+        profileStage.setOnHidden(e -> {
+            profileStage = null;
+            profilePanel = null;
+            refreshSyncStatusBadge();
+        });
         profileStage.setMinWidth(900);
         profileStage.setMinHeight(600);
         profileStage.setWidth(1000);

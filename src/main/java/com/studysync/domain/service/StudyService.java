@@ -77,8 +77,8 @@ public class StudyService {
         Runnable flush = () -> {
             if (markDirty) {
                 googleDriveService.markLocalDbDirty();
-            }
-            if (!googleDriveService.saveLocally()) {
+                googleDriveService.scheduleLocalCheckpoint(operation);
+            } else if (!googleDriveService.saveLocally()) {
                 logger.warn("Local checkpoint failed after {}", operation);
             }
         };

@@ -1,6 +1,7 @@
 package com.studysync.integration.drive;
 
 import com.google.api.client.auth.oauth2.Credential;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -13,6 +14,9 @@ import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -20,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -30,6 +35,7 @@ class GoogleDriveServiceTest {
     private GoogleDriveSettings settings;
     private GoogleCredentialManager credentialManager;
     private DataSource dataSource;
+    private Statement statement;
     private Credential activeCredential;
     private Path localDatabasePath;
 
@@ -52,7 +58,7 @@ class GoogleDriveServiceTest {
         gateway = mock(GoogleDriveGateway.class);
         dataSource = mock(DataSource.class);
         Connection connection = mock(Connection.class);
-        Statement statement = mock(Statement.class);
+        statement = mock(Statement.class);
 
         when(credentialManager.loadStoredCredential()).thenReturn(null);
         when(dataSource.getConnection()).thenReturn(connection);
@@ -62,6 +68,13 @@ class GoogleDriveServiceTest {
 
         activeCredential = mock(Credential.class);
         setPrivateField(googleDriveService, "activeCredential", activeCredential);
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (googleDriveService != null) {
+            googleDriveService.shutdown();
+        }
     }
 
     @Test
@@ -190,6 +203,50 @@ class GoogleDriveServiceTest {
         assertEquals(uploadedRemoteTime.toEpochMilli(), state.remoteModifiedTimeEpochMillis());
         assertFalse(state.localChangesPending());
         assertFalse(googleDriveService.isLocalDbDirty());
+    }
+
+    @Test
+    void rapidMutationsCoalesceIntoASingleBackgroundCheckpoint() throws Exception {
+        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+        GoogleDriveService coalescing = new GoogleDriveService(
+                settings, credentialManager, gateway, dataSource, scheduler, 120L);
+        try {
+            for (int i = 0; i < 5; i++) {
+                coalescing.markLocalDbDirty();
+                coalescing.scheduleLocalCheckpoint("edit-" + i);
+            }
+            assertTrue(coalescing.isLocalDbDirty());
+            verify(statement, never()).execute("CHECKPOINT SYNC");
+
+            Thread.sleep(300L);
+            verify(statement, times(1)).execute("CHECKPOINT SYNC");
+        } finally {
+            coalescing.shutdown();
+            scheduler.shutdownNow();
+            scheduler.awaitTermination(2, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void synchronousSaveLocallyCancelsPendingDebouncedCheckpoint() throws Exception {
+        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+        GoogleDriveService coalescing = new GoogleDriveService(
+                settings, credentialManager, gateway, dataSource, scheduler, 250L);
+        try {
+            coalescing.markLocalDbDirty();
+            coalescing.scheduleLocalCheckpoint("pending-edit");
+
+            assertTrue(coalescing.saveLocally());
+            verify(statement, times(1)).execute("CHECKPOINT SYNC");
+
+            Thread.sleep(400L);
+            // The cancelled background task must not fire a second CHECKPOINT SYNC.
+            verify(statement, times(1)).execute("CHECKPOINT SYNC");
+        } finally {
+            coalescing.shutdown();
+            scheduler.shutdownNow();
+            scheduler.awaitTermination(2, TimeUnit.SECONDS);
+        }
     }
 
     private static void setPrivateField(Object target, String fieldName, Object value) throws Exception {

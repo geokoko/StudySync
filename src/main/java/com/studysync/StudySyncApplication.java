@@ -14,8 +14,14 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.Optional;
 
 /**
  * Main entry point for the StudySync desktop application.
@@ -45,11 +51,8 @@ public class StudySyncApplication {
     private static ConfigurableApplicationContext springContext;
     private static volatile int requestedExitCode = 0;
 
-    /** File lock held for the lifetime of the process to enforce single-instance. */
-    @SuppressWarnings("unused") // must stay referenced to prevent GC releasing the lock
-    private static FileLock instanceLock;
-    @SuppressWarnings("unused")
-    private static RandomAccessFile lockRaf;
+    /** Held for the lifetime of the process to enforce one instance per local database path. */
+    private static InstanceLock activeInstanceLock;
 
     /**
      * Main method that starts the StudySync application.
@@ -57,16 +60,18 @@ public class StudySyncApplication {
      * @param args command line arguments passed to both Spring Boot and JavaFX
      */
     public static void main(final String[] args) {
-        // Enforce single instance — exit immediately if another process holds the lock
-        if (!acquireInstanceLock()) {
-            System.err.println("StudySync is already running. Exiting.");
+        GoogleDriveSettings driveSettings = GoogleDriveSettingsLoader.load();
+
+        // Enforce single instance per canonical database path so dev runs on a separate DB
+        // do not collide with an installed desktop instance.
+        if (!acquireInstanceLock(driveSettings.localDatabasePath())) {
+            System.err.println("StudySync is already running for this database. Exiting.");
             System.exit(1);
         }
 
         // Disable Spring Boot's automatic shutdown when main method ends
         System.setProperty("java.awt.headless", "false");
 
-        GoogleDriveSettings driveSettings = GoogleDriveSettingsLoader.load();
         PendingDownloadApplier.applyIfPresent(driveSettings.localDatabasePath());
 
         // Attempt to initialize Google Drive hosted data (if configured) before Spring initializes the database
@@ -98,35 +103,101 @@ public class StudySyncApplication {
     }
 
     /**
-     * Attempts to acquire an exclusive file lock to prevent multiple instances.
-     * The lock file is created in the user's data directory and held for the
-     * lifetime of the JVM process (released automatically on exit).
+     * Attempts to acquire an exclusive file lock keyed by the canonicalized database path.
+     * The lock file is held for the lifetime of the JVM process and released in {@link #shutdown()}.
      *
-     * @return true if the lock was acquired (no other instance running)
+     * @return true if the lock was acquired (no other instance running for that database)
      */
-    private static boolean acquireInstanceLock() {
+    private static boolean acquireInstanceLock(Path databasePath) {
+        Path locksDir = Path.of(System.getProperty("user.home"), ".local", "share", "studysync", "locks");
         try {
-            Path lockDir = Path.of(System.getProperty("user.home"), ".local", "share", "studysync");
-            Files.createDirectories(lockDir);
-            Path lockFile = lockDir.resolve(".studysync.lock");
-
-            // RandomAccessFile + FileLock held in static fields so GC cannot release them
-            lockRaf = new RandomAccessFile(lockFile.toFile(), "rw");
-            FileChannel channel = lockRaf.getChannel();
-            instanceLock = channel.tryLock();
-
-            if (instanceLock == null) {
-                // Another instance holds the lock — close the file before exiting
-                try { lockRaf.close(); } catch (IOException ignored) { }
-                lockRaf = null;
+            Optional<InstanceLock> lock = tryAcquireInstanceLock(locksDir, databasePath);
+            if (lock.isEmpty()) {
                 return false;
             }
+            activeInstanceLock = lock.get();
             return true;
-        } catch (Exception e) {
-            // Catches IOException AND OverlappingFileLockException (from same-JVM
-            // re-entry, e.g. test harnesses calling main() twice).
+        } catch (IOException e) {
             System.err.println("Warning: could not check instance lock: " + e.getMessage());
-            return true; // allow startup if lock mechanism fails
+            return true; // allow startup if the filesystem does not support locking
+        }
+    }
+
+    /**
+     * Package-visible seam for per-database instance locking. Returns empty when another
+     * instance (or lock handle in this JVM) already holds the lock for {@code databasePath}.
+     */
+    static Optional<InstanceLock> tryAcquireInstanceLock(Path locksDir, Path databasePath) throws IOException {
+        Path lockFile = lockFileForDatabase(locksDir, databasePath);
+        Files.createDirectories(lockFile.getParent());
+        RandomAccessFile raf = new RandomAccessFile(lockFile.toFile(), "rw");
+        try {
+            FileChannel channel = raf.getChannel();
+            FileLock lock = channel.tryLock();
+            if (lock == null) {
+                raf.close();
+                return Optional.empty();
+            }
+            return Optional.of(new InstanceLock(raf, lock, lockFile));
+        } catch (OverlappingFileLockException e) {
+            try {
+                raf.close();
+            } catch (IOException ignored) {
+                // ignore close errors on already-locked handle
+            }
+            return Optional.empty();
+        } catch (IOException e) {
+            try {
+                raf.close();
+            } catch (IOException suppressed) {
+                e.addSuppressed(suppressed);
+            }
+            throw e;
+        }
+    }
+
+    static Path lockFileForDatabase(Path locksDir, Path databasePath) {
+        Path resolved = (databasePath != null ? databasePath : Path.of("data", "studysync.mv.db"))
+                .toAbsolutePath().normalize();
+        String hash = sha256Hex(resolved.toString());
+        return locksDir.resolve(hash + ".lock");
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    static final class InstanceLock implements AutoCloseable {
+        private final RandomAccessFile raf;
+        private final FileLock lock;
+        private final Path lockFile;
+
+        InstanceLock(RandomAccessFile raf, FileLock lock, Path lockFile) {
+            this.raf = raf;
+            this.lock = lock;
+            this.lockFile = lockFile;
+        }
+
+        Path lockFile() {
+            return lockFile;
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                if (lock != null && lock.isValid()) {
+                    lock.release();
+                }
+            } finally {
+                if (raf != null) {
+                    raf.close();
+                }
+            }
         }
     }
     
@@ -160,6 +231,15 @@ public class StudySyncApplication {
         if (springContext != null && springContext.isActive()) {
             springContext.close();
             springContext = null;
+        }
+        if (activeInstanceLock != null) {
+            try {
+                activeInstanceLock.close();
+            } catch (IOException ignored) {
+                // best-effort release on shutdown
+            } finally {
+                activeInstanceLock = null;
+            }
         }
     }
 }
