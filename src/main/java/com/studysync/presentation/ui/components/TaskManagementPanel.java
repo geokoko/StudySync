@@ -12,6 +12,9 @@ import com.studysync.domain.service.CategoryService;
 import com.studysync.domain.service.DateTimeService;
 import com.studysync.domain.service.StudyService;
 import com.studysync.domain.service.TaskUpdate;
+import com.studysync.presentation.ui.ModalManager;
+import com.studysync.presentation.ui.ToastHost;
+import com.studysync.presentation.ui.UiPreferences;
 import javafx.animation.PauseTransition;
 import javafx.application.HostServices;
 import javafx.css.PseudoClass;
@@ -43,6 +46,9 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
     private final Consumer<Node> showModal;
     private final Runnable closeModal;
     private final HostServices hostServices;
+    private final ModalManager modalManager;
+    private final ToastHost toastHost;
+    private final UiPreferences uiPreferences;
     private final MarkdownView detailsNotesView;
 
     private final VBox taskList = new VBox(12);
@@ -70,6 +76,15 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
                                StudyService studyService, DateTimeService dateTimeService,
                                HostServices hostServices, Consumer<Node> showModal, Runnable closeModal,
                                boolean loadImmediately) {
+        this(taskService, categoryService, studyService, dateTimeService, hostServices,
+                showModal, closeModal, null, null, null, loadImmediately);
+    }
+
+    public TaskManagementPanel(TaskService taskService, CategoryService categoryService,
+                               StudyService studyService, DateTimeService dateTimeService,
+                               HostServices hostServices, Consumer<Node> showModal, Runnable closeModal,
+                               ModalManager modalManager, ToastHost toastHost, UiPreferences uiPreferences,
+                               boolean loadImmediately) {
         this.taskService = taskService;
         this.categoryService = categoryService;
         this.studyService = studyService;
@@ -77,6 +92,9 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         this.showModal = showModal;
         this.closeModal = closeModal;
         this.hostServices = hostServices;
+        this.modalManager = modalManager;
+        this.toastHost = toastHost;
+        this.uiPreferences = uiPreferences;
         this.detailsNotesView = new MarkdownView(this::openValidatedLink, true);
 
         getStyleClass().add("panel-bg");
@@ -91,7 +109,16 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         detailScroll.setPrefWidth(440);
         SplitPane split = new SplitPane(listScroll, detailScroll);
         split.getStyleClass().add("transparent-bg");
-        split.setDividerPositions(0.58);
+        double initialDivider = uiPreferences != null
+                ? uiPreferences.getDividerPosition(UiPreferences.DIVIDER_TASKS, 0.58) : 0.58;
+        split.setDividerPositions(initialDivider);
+        if (uiPreferences != null && !split.getDividers().isEmpty()) {
+            split.getDividers().getFirst().positionProperty().addListener((obs, oldPos, newPos) -> {
+                if (newPos != null) {
+                    uiPreferences.setDividerPosition(UiPreferences.DIVIDER_TASKS, newPos.doubleValue());
+                }
+            });
+        }
         SplitPane.setResizableWithParent(detailScroll, false);
         setCenter(split);
         if (loadImmediately) {
@@ -402,15 +429,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         if (task.getStatus() != TaskStatus.COMPLETED && task.getStatus() != TaskStatus.CANCELLED) {
             Button done = new Button("Done");
             done.getStyleClass().addAll("btn-success", "btn-small");
-            done.setOnAction(e -> {
-                try {
-                    if (!confirmSubtaskCompletion(task)) return;
-                    taskService.updateTaskStatus(task, TaskStatus.COMPLETED);
-                    refreshData();
-                } catch (Exception ex) {
-                    showTaskError(ex);
-                }
-            });
+            done.setOnAction(e -> completeTaskWithConfirmation(task));
             actions.getChildren().add(done);
         }
         if (task.getStatus() == TaskStatus.DELAYED || task.getStatus() == TaskStatus.POSTPONED) {
@@ -590,7 +609,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         }
 
         actions.getChildren().add(GoalActions.menu(latest, studyService, today(),
-                () -> populateGoalHistory(ownerPane, task)));
+                () -> populateGoalHistory(ownerPane, task), modalManager));
 
         VBox header = new VBox(6, title, parentBadge, actions);
         if (latest.isDropped() && latest.getDropReason() != null) {
@@ -602,7 +621,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         Label summary = new Label("Latest attempt " + latest.getAttemptNumber()
                 + " | " + attempts.size() + " total attempt" + (attempts.size() == 1 ? "" : "s"));
         TaskStyleUtils.fontNormal(summary, 11);
-        TaskStyleUtils.textColor(summary, "#6c757d");
+        TaskStyleUtils.textColor(summary, TaskStyleUtils.COLOR_MUTED);
         summary.setWrapText(true);
 
         VBox timeline = new VBox(4);
@@ -647,12 +666,11 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         Label attemptLabel = new Label("Attempt " + attempt.getAttemptNumber());
         TaskStyleUtils.fontSemiBold(attemptLabel, 11);
         attemptLabel.setMinWidth(72);
-        TaskStyleUtils.textColor(attemptLabel, "#495057");
 
         Label dateLabel = new Label(attempt.getDate().toString());
         TaskStyleUtils.fontNormal(dateLabel, 11);
         dateLabel.setMinWidth(82);
-        TaskStyleUtils.textColor(dateLabel, "#6c757d");
+        TaskStyleUtils.textColor(dateLabel, TaskStyleUtils.COLOR_MUTED);
 
         Label status = new Label(attemptStatusLabel(attempt));
         status.setStyle("-fx-background-color: " + attemptStatusBackground(attempt)
@@ -747,7 +765,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
 
         Label taskLabel = new Label(task.getTitle());
         TaskStyleUtils.fontSemiBold(taskLabel, 12);
-        TaskStyleUtils.textColor(taskLabel, "#495057");
+        TaskStyleUtils.textColor(taskLabel, TaskStyleUtils.COLOR_MUTED);
         taskLabel.setWrapText(true);
 
         GoalEditFields fields = new GoalEditFields(existingGoal, today(), today());
@@ -776,7 +794,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
             }
         });
 
-        HBox buttons = new HBox(10, saveBtn, cancelBtn);
+        HBox buttons = new HBox(10, cancelBtn, saveBtn);
         buttons.setAlignment(Pos.CENTER_RIGHT);
 
         form.getChildren().addAll(title, new Label("Task:"), taskLabel, fields.view(), buttons);
@@ -828,7 +846,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
             }
         });
 
-        HBox buttons = new HBox(10, planBtn, cancelBtn);
+        HBox buttons = new HBox(10, cancelBtn, planBtn);
         buttons.setAlignment(Pos.CENTER_RIGHT);
 
         form.getChildren().addAll(title, new Label("Goal:"), description, new Label("Date:"), datePicker);
@@ -857,20 +875,50 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         return n + " " + noun + (n == 1 ? "" : "s");
     }
 
-    private boolean confirmSubtaskCompletion(Task task) {
-        TaskService.CompletionPreview preview = taskService.previewTaskCompletion(task);
-        if (preview.unfinishedSubtasks() == 0) return true;
-        String message = "This also completes " + count(preview.unfinishedSubtasks(), "unfinished subtask");
-        if (preview.recurringSubtasks() > 0) {
-            message += "; " + preview.recurringSubtasks() + " of them "
-                    + (preview.recurringSubtasks() == 1 ? "is" : "are") + " recurring and will stop repeating";
+    private void completeTaskWithConfirmation(Task task) {
+        confirmSubtaskCompletion(task, () -> {
+            try {
+                taskService.updateTaskStatus(task, TaskStatus.COMPLETED);
+                notifySuccess("Task completed.");
+                refreshData();
+            } catch (Exception ex) {
+                showTaskError(ex);
+            }
+        });
+    }
+
+    private void confirmSubtaskCompletion(Task task, Runnable onConfirm) {
+        try {
+            TaskService.CompletionPreview preview = taskService.previewTaskCompletion(task);
+            if (preview.unfinishedSubtasks() == 0) {
+                onConfirm.run();
+                return;
+            }
+            String message = "This also completes " + count(preview.unfinishedSubtasks(), "unfinished subtask");
+            if (preview.recurringSubtasks() > 0) {
+                message += "; " + preview.recurringSubtasks() + " of them "
+                        + (preview.recurringSubtasks() == 1 ? "is" : "are") + " recurring and will stop repeating";
+            }
+            if (modalManager != null) {
+                modalManager.confirm(
+                        "Complete \"" + task.getTitle() + "\"?",
+                        message + ".",
+                        "Complete",
+                        "btn-success",
+                        onConfirm);
+                return;
+            }
+            Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
+                    message + ".", ButtonType.OK, ButtonType.CANCEL);
+            confirm.setTitle("Complete Task");
+            confirm.setHeaderText("Complete \"" + task.getTitle() + "\"?");
+            confirm.initOwner(getScene() != null ? getScene().getWindow() : null);
+            if (confirm.showAndWait().filter(ButtonType.OK::equals).isPresent()) {
+                onConfirm.run();
+            }
+        } catch (Exception ex) {
+            showTaskError(ex);
         }
-        Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
-                message + ".", ButtonType.OK, ButtonType.CANCEL);
-        confirm.setTitle("Complete Task");
-        confirm.setHeaderText("Complete \"" + task.getTitle() + "\"?");
-        confirm.initOwner(getScene() != null ? getScene().getWindow() : null);
-        return confirm.showAndWait().filter(ButtonType.OK::equals).isPresent();
     }
 
     private void deleteTask(Task task) {
@@ -880,6 +928,23 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
             if (childCount == 1) message += "\nThis also deletes its subtask, even if it is cancelled.";
             if (childCount > 1) message += "\nThis also deletes all " + childCount + " subtasks, including cancelled ones.";
             message += "\nNotes, links and reschedules are deleted. Goals and study sessions are kept without their task links.";
+            if (modalManager != null) {
+                modalManager.confirm(
+                        "Delete Task",
+                        message,
+                        "Delete",
+                        "btn-danger",
+                        () -> {
+                            try {
+                                taskService.removeTask(task, childCount);
+                                notifySuccess("Task deleted.");
+                                refreshData();
+                            } catch (Exception ex) {
+                                showTaskError(ex);
+                            }
+                        });
+                return;
+            }
             Alert confirm = new Alert(Alert.AlertType.CONFIRMATION, message, ButtonType.OK, ButtonType.CANCEL);
             confirm.setTitle("Delete Task");
             confirm.setHeaderText(null);
@@ -898,12 +963,28 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
             List<String> ids = List.copyOf(checkedIds);
             TaskService.DeletionPreview preview = taskService.previewTaskDeletion(ids);
             if (preview.totalTasks() == 0) return;
-            Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
-                    "Delete " + count(preview.totalTasks(), "task") + " in total?"
-                            + (preview.subtasks() == 0 ? "" : "\nThis deletes " + count(preview.subtasks(), "subtask")
-                                    + " with their parents, including children that are not selected.")
-                            + "\nNotes, links and reschedules are deleted. Goals and study sessions are kept without their task links.",
-                    ButtonType.OK, ButtonType.CANCEL);
+            String message = "Delete " + count(preview.totalTasks(), "task") + " in total?"
+                    + (preview.subtasks() == 0 ? "" : "\nThis deletes " + count(preview.subtasks(), "subtask")
+                            + " with their parents, including children that are not selected.")
+                    + "\nNotes, links and reschedules are deleted. Goals and study sessions are kept without their task links.";
+            if (modalManager != null) {
+                modalManager.confirm(
+                        "Delete Selected Tasks",
+                        message,
+                        "Delete",
+                        "btn-danger",
+                        () -> {
+                            try {
+                                taskService.batchDeleteTasks(ids, preview.subtasks());
+                                notifySuccess("Deleted " + count(preview.totalTasks(), "task") + ".");
+                                refreshData();
+                            } catch (Exception ex) {
+                                showTaskError(ex);
+                            }
+                        });
+                return;
+            }
+            Alert confirm = new Alert(Alert.AlertType.CONFIRMATION, message, ButtonType.OK, ButtonType.CANCEL);
             confirm.setTitle("Delete Selected Tasks");
             confirm.setHeaderText(null);
             confirm.initOwner(getScene() != null ? getScene().getWindow() : null);
@@ -916,7 +997,21 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         }
     }
 
+    private void notifySuccess(String message) {
+        if (toastHost != null) {
+            toastHost.success(message);
+        }
+    }
+
     private void showTaskError(Exception ex) {
+        if (toastHost != null) {
+            toastHost.error(ex.getMessage() != null ? ex.getMessage() : "Task action failed.");
+            return;
+        }
+        if (modalManager != null) {
+            modalManager.showError("Task Error", ex.getMessage());
+            return;
+        }
         Alert error = new Alert(Alert.AlertType.ERROR, ex.getMessage(), ButtonType.OK);
         error.initOwner(getScene() != null ? getScene().getWindow() : null);
         error.showAndWait();
@@ -1078,9 +1173,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         TaskStyleUtils.fontBold(recurringCheck, 12);
 
         VBox recurringOptions = new VBox(8);
-        recurringOptions.setPadding(new Insets(8));
-        recurringOptions.setStyle("-fx-background-color: #f0f8ff; -fx-background-radius: 5;" +
-                                  " -fx-border-color: #b0d4f1; -fx-border-radius: 5;");
+        recurringOptions.getStyleClass().add("form-subsection-info");
         recurringOptions.setVisible(false);
         recurringOptions.setManaged(false);
 
@@ -1166,11 +1259,9 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
 
         // Buttons
         Button saveBtn = new Button(isNew ? "Create Task" : "Save Changes");
-        saveBtn.getStyleClass().add("btn-primary");
-        saveBtn.setStyle("-fx-padding: 8 18;");
+        saveBtn.getStyleClass().addAll("btn-primary", "btn-modal");
         Button cancelBtn = new Button("Cancel");
-        cancelBtn.getStyleClass().add("btn-cancel");
-        cancelBtn.setStyle("-fx-padding: 8 18;");
+        cancelBtn.getStyleClass().addAll("btn-cancel", "btn-modal");
         cancelBtn.setOnAction(e -> closeModal.run());
 
         saveBtn.setOnAction(e -> {
@@ -1226,7 +1317,18 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
                             estimate == null ? TaskUpdate.CLEAR_ESTIMATE : estimate, notesArea.getText(),
                             linksEditor.links(), statusCombo.getValue() == existingTask.getStatus()
                                     ? null : statusCombo.getValue());
-                    if (update.status() == TaskStatus.COMPLETED && !confirmSubtaskCompletion(existingTask)) return;
+                    if (update.status() == TaskStatus.COMPLETED) {
+                        confirmSubtaskCompletion(existingTask, () -> {
+                            try {
+                                taskService.updateTask(existingTask, update);
+                                closeModal.run();
+                                refreshData();
+                            } catch (Exception ex) {
+                                showInlineError(form, ex.getMessage());
+                            }
+                        });
+                        return;
+                    }
                     taskService.updateTask(existingTask, update);
                 }
                 closeModal.run();
@@ -1237,7 +1339,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
             }
         });
 
-        HBox btnRow = new HBox(10, saveBtn, cancelBtn);
+        HBox btnRow = new HBox(10, cancelBtn, saveBtn);
         btnRow.setAlignment(Pos.CENTER_RIGHT);
         btnRow.setPadding(new Insets(8, 0, 0, 0));
 
@@ -1310,7 +1412,15 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
      */
     private void showRescheduleDialog(Task task) {
         if (task.getStatus() == TaskStatus.POSTPONED) {
-            resumeDateDialog(task).showAndWait();
+            if (modalManager != null) {
+                showResumeDateModal(task);
+            } else {
+                resumeDateDialog(task).showAndWait();
+            }
+            return;
+        }
+        if (modalManager != null) {
+            showRescheduleDueDateModal(task);
             return;
         }
         Dialog<LocalDate> dialog = new Dialog<>();
@@ -1334,6 +1444,116 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
                 err.showAndWait();
             }
         });
+    }
+
+    private void showRescheduleDueDateModal(Task task) {
+        VBox card = new VBox(12);
+        card.setPadding(new Insets(22));
+        card.getStyleClass().add("modal-card");
+        card.setMaxWidth(400);
+        card.setMaxHeight(Region.USE_PREF_SIZE);
+
+        Label title = new Label("Reschedule Task");
+        TaskStyleUtils.fontBold(title, 17);
+        Label subtitle = new Label("Pick a new due date for \"" + taskTitle(task) + "\".");
+        subtitle.setWrapText(true);
+
+        DatePicker picker = new DatePicker(today().plusDays(1));
+        picker.setMaxWidth(Double.MAX_VALUE);
+
+        Label error = new Label();
+        error.setWrapText(true);
+        error.setVisible(false);
+        error.setManaged(false);
+        TaskStyleUtils.textColor(error, TaskStyleUtils.COLOR_DANGER);
+
+        Button cancelBtn = new Button("Cancel");
+        cancelBtn.getStyleClass().addAll("btn-cancel", "btn-modal");
+        cancelBtn.setOnAction(e -> modalManager.closeTop());
+
+        Button saveBtn = new Button("Save");
+        saveBtn.getStyleClass().addAll("btn-primary", "btn-modal");
+        saveBtn.setDefaultButton(true);
+        saveBtn.setOnAction(e -> {
+            try {
+                picker.commitValue();
+                taskService.rescheduleTask(task, picker.getValue());
+                modalManager.closeTop();
+                notifySuccess("Task rescheduled.");
+                refreshData();
+            } catch (Exception ex) {
+                error.setText(ex.getMessage() != null ? ex.getMessage() : "Could not reschedule task.");
+                error.setVisible(true);
+                error.setManaged(true);
+            }
+        });
+
+        HBox buttons = new HBox(10, cancelBtn, saveBtn);
+        buttons.setAlignment(Pos.CENTER_RIGHT);
+        card.getChildren().addAll(title, subtitle, picker, error, buttons);
+        modalManager.show(card, picker, modalManager::closeTop, false);
+    }
+
+    private void showResumeDateModal(Task task) {
+        VBox card = new VBox(12);
+        card.setPadding(new Insets(22));
+        card.getStyleClass().add("modal-card");
+        card.setMaxWidth(420);
+        card.setMaxHeight(Region.USE_PREF_SIZE);
+
+        Label title = new Label("Set resume date");
+        TaskStyleUtils.fontBold(title, 17);
+        Label subtitle = new Label("When should this task return?");
+        TaskStyleUtils.textColor(subtitle, TaskStyleUtils.COLOR_MUTED);
+
+        DatePicker picker = new DatePicker(task.getResumeOn());
+        picker.setPromptText("Resume manually");
+        picker.setMaxWidth(Double.MAX_VALUE);
+
+        Button clear = new Button("Clear date");
+        clear.getStyleClass().addAll("btn-gray", "btn-small");
+        clear.setOnAction(event -> {
+            picker.setValue(null);
+            picker.getEditor().clear();
+        });
+
+        Label hint = new Label("Leave the date empty to keep this task postponed until you change its status. "
+                + "Choosing a resume date does not change its deadline.");
+        hint.setWrapText(true);
+        hint.setMinHeight(Region.USE_PREF_SIZE);
+
+        Label error = new Label();
+        error.setWrapText(true);
+        error.setMinHeight(Region.USE_PREF_SIZE);
+        error.setVisible(false);
+        error.setManaged(false);
+        TaskStyleUtils.textColor(error, TaskStyleUtils.COLOR_DANGER);
+
+        Button cancelBtn = new Button("Cancel");
+        cancelBtn.getStyleClass().addAll("btn-cancel", "btn-modal");
+        cancelBtn.setOnAction(e -> modalManager.closeTop());
+
+        Button saveBtn = new Button("Save");
+        saveBtn.getStyleClass().addAll("btn-primary", "btn-modal");
+        saveBtn.setDefaultButton(true);
+        saveBtn.setOnAction(e -> {
+            try {
+                picker.commitValue();
+                taskService.setTaskResumeDate(task, picker.getValue());
+                modalManager.closeTop();
+                notifySuccess("Resume date updated.");
+                refreshData();
+            } catch (Exception ex) {
+                error.setText(ex.getMessage() == null ? "Could not save the resume date. Try again." : ex.getMessage());
+                error.setVisible(true);
+                error.setManaged(true);
+            }
+        });
+
+        HBox buttons = new HBox(10, cancelBtn, saveBtn);
+        buttons.setAlignment(Pos.CENTER_RIGHT);
+        card.getChildren().addAll(title, subtitle, picker, clear, hint, error, buttons);
+        modalManager.show(card, picker, modalManager::closeTop, false);
     }
 
     /** Package-visible for exercising the actual save and validation flow. */
@@ -1496,5 +1716,18 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
     @Override
     public void updateDisplay() {
         refreshData();
+    }
+
+    @Override
+    public void onNewAction() {
+        showTaskForm(null);
+    }
+
+    @Override
+    public void onSearchAction() {
+        if (searchField != null) {
+            searchField.requestFocus();
+            searchField.selectAll();
+        }
     }
 }

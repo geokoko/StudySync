@@ -3,6 +3,8 @@ package com.studysync.presentation.ui.components;
 import com.studysync.domain.entity.DailyReflection;
 import com.studysync.domain.service.DateTimeService;
 import com.studysync.domain.service.StudyService;
+import com.studysync.presentation.ui.ModalManager;
+import com.studysync.presentation.ui.ToastHost;
 import com.studysync.presentation.ui.UiExecutor;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
@@ -81,6 +83,8 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
     private final DateTimeService dateTimeService;
     private final Consumer<String> onOpenLink;
     private final Executor backgroundExecutor;
+    private final ModalManager modalManager;
+    private final ToastHost toastHost;
 
     private final ObservableList<DailyReflection> entries = FXCollections.observableArrayList();
     private final FilteredList<DailyReflection> matches = new FilteredList<>(entries);
@@ -108,21 +112,29 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
     private int reloadGeneration;
 
     public ReflectionDiaryPanel(StudyService studyService, DateTimeService dateTimeService) {
-        this(studyService, dateTimeService, null, UiExecutor.shared(), true);
-    }
-
-    public ReflectionDiaryPanel(StudyService studyService, DateTimeService dateTimeService,
-                                Consumer<String> onOpenLink, Executor backgroundExecutor) {
-        this(studyService, dateTimeService, onOpenLink, backgroundExecutor, false);
+        this(studyService, dateTimeService, null, UiExecutor.shared(), null, null, true);
     }
 
     ReflectionDiaryPanel(StudyService studyService, DateTimeService dateTimeService,
                          Consumer<String> onOpenLink, Executor backgroundExecutor,
                          boolean loadImmediately) {
+        this(studyService, dateTimeService, onOpenLink, backgroundExecutor, null, null, loadImmediately);
+    }
+
+    public ReflectionDiaryPanel(StudyService studyService, DateTimeService dateTimeService,
+                                Consumer<String> onOpenLink, Executor backgroundExecutor) {
+        this(studyService, dateTimeService, onOpenLink, backgroundExecutor, null, null, false);
+    }
+
+    public ReflectionDiaryPanel(StudyService studyService, DateTimeService dateTimeService,
+                                Consumer<String> onOpenLink, Executor backgroundExecutor,
+                                ModalManager modalManager, ToastHost toastHost, boolean loadImmediately) {
         this.studyService = studyService;
         this.dateTimeService = dateTimeService;
         this.onOpenLink = onOpenLink;
         this.backgroundExecutor = backgroundExecutor != null ? backgroundExecutor : UiExecutor.shared();
+        this.modalManager = modalManager;
+        this.toastHost = toastHost;
         this.openDate = dateTimeService.getCurrentDate();
 
         getStyleClass().addAll("tab-content-area", "panel-bg-warm");
@@ -179,11 +191,13 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
 
         Button prev = new Button();
         prev.setGraphic(TaskStyleUtils.iconLabel("◀", 12));
+        prev.setAccessibleText("Previous day");
         prev.getStyleClass().add("btn-primary");
         prev.setOnAction(e -> goTo(openDate.minusDays(1)));
 
         Button next = new Button();
         next.setGraphic(TaskStyleUtils.iconLabel("▶", 12));
+        next.setAccessibleText("Next day");
         next.getStyleClass().add("btn-primary");
         next.setOnAction(e -> goTo(openDate.plusDays(1)));
 
@@ -247,8 +261,7 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
                 + "and what would you do differently tomorrow? Markdown works here: **bold**, # headings, "
                 + "lists, and tables (the Table button drops one in). Read shows it rendered.");
         editor.setWrapText(true);
-        editor.setStyle("-fx-font-family: 'Georgia', 'Times New Roman', serif; "
-                + "-fx-font-size: 14px; -fx-line-spacing: 0.35em;");
+        editor.getStyleClass().add("diary-editor");
         editor.textProperty().addListener((obs, old, text) -> {
             updateWordCount(text);
             if (populating) return;
@@ -439,9 +452,17 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
         }, backgroundExecutor).whenComplete((ignored, error) -> Platform.runLater(() -> {
             if (error != null) {
                 Throwable cause = error.getCause() != null ? error.getCause() : error;
-                report("Export failed: " + cause.getMessage(), TaskStyleUtils.COLOR_DANGER);
+                String msg = "Export failed: " + cause.getMessage();
+                report(msg, TaskStyleUtils.COLOR_DANGER);
+                if (toastHost != null) {
+                    toastHost.error(msg);
+                }
             } else {
-                report("Exported to " + target.getName(), TaskStyleUtils.COLOR_SUCCESS);
+                String msg = "Exported to " + target.getName();
+                report(msg, TaskStyleUtils.COLOR_SUCCESS);
+                if (toastHost != null) {
+                    toastHost.success(msg);
+                }
             }
         }));
     }
@@ -471,8 +492,23 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
                 clashes.add(entry.getDate() + ".md");
             }
         }
-        if (!clashes.isEmpty() && !confirmOverwrite(clashes, folder)) {
-            return;
+        if (!clashes.isEmpty()) {
+            if (modalManager != null) {
+                String sample = String.join(", ", clashes.subList(0, Math.min(5, clashes.size())));
+                if (clashes.size() > 5) {
+                    sample += ", …";
+                }
+                modalManager.confirm(
+                        "Overwrite existing notes?",
+                        clashes.size() + " file(s) in " + folder.getName() + " will be overwritten: " + sample,
+                        "Overwrite",
+                        "btn-warning",
+                        () -> exportAllToFolder(exportable, folder.toPath()));
+                return;
+            }
+            if (!confirmOverwrite(clashes, folder)) {
+                return;
+            }
         }
 
         exportAllToFolder(exportable, folder.toPath());
@@ -484,15 +520,25 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
                 .whenComplete((result, error) -> Platform.runLater(() -> {
                     if (error != null) {
                         Throwable cause = error.getCause() != null ? error.getCause() : error;
-                        report("Export failed: " + cause.getMessage(), TaskStyleUtils.COLOR_DANGER);
+                        String msg = "Export failed: " + cause.getMessage();
+                        report(msg, TaskStyleUtils.COLOR_DANGER);
+                        if (toastHost != null) {
+                            toastHost.error(msg);
+                        }
                     } else if (result.errorMessage() != null) {
-                        report("Stopped after " + result.written() + " entries: " + result.errorMessage(),
-                                TaskStyleUtils.COLOR_DANGER);
+                        String msg = "Stopped after " + result.written() + " entries: " + result.errorMessage();
+                        report(msg, TaskStyleUtils.COLOR_DANGER);
+                        if (toastHost != null) {
+                            toastHost.error(msg);
+                        }
                     } else {
                         String folderName = targetFolder.getFileName() != null
                                 ? targetFolder.getFileName().toString() : targetFolder.toString();
-                        report("Exported " + result.written() + " entries to " + folderName,
-                                TaskStyleUtils.COLOR_SUCCESS);
+                        String msg = "Exported " + result.written() + " entries to " + folderName;
+                        report(msg, TaskStyleUtils.COLOR_SUCCESS);
+                        if (toastHost != null) {
+                            toastHost.success(msg);
+                        }
                     }
                 }));
     }
@@ -597,6 +643,17 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
     @Override
     public boolean flushPendingChanges() {
         return flush();
+    }
+
+    @Override
+    public void onNewAction() {
+        goTo(dateTimeService.getCurrentDate());
+    }
+
+    @Override
+    public void onSearchAction() {
+        searchField.requestFocus();
+        searchField.selectAll();
     }
 
     @Override

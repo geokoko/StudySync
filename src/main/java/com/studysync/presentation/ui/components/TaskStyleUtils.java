@@ -37,20 +37,22 @@ public final class TaskStyleUtils {
 
     private TaskStyleUtils() { /* utility class */ }
 
-    public static final String COLOR_PRIMARY = "#3498db";
-    public static final String COLOR_SUCCESS = "#27ae60";
-    public static final String COLOR_DANGER = "#e74c3c";
-    public static final String COLOR_PURPLE = "#9b59b6";
-    public static final String COLOR_ORANGE = "#e67e22";
-    public static final String COLOR_MUTED = "#7f8c8d";
-    public static final String COLOR_TEXT = "#2c3e50";
+    public static final String COLOR_PRIMARY = "-app-primary";
+    public static final String COLOR_SUCCESS = "-app-success";
+    public static final String COLOR_DANGER = "-app-danger";
+    public static final String COLOR_PURPLE = "-app-purple";
+    public static final String COLOR_ORANGE = "-app-orange";
+    public static final String COLOR_WARNING = "-app-warning";
+    public static final String COLOR_MUTED = "-app-muted";
+    public static final String COLOR_TEXT = "-app-text";
 
-    public static final String TINT_PRIMARY = "#e3f2fd";
-    public static final String TINT_SUCCESS = "#e8f5e9";
-    public static final String TINT_DANGER = "#ffebee";
-    public static final String TINT_PURPLE = "#f3e5f5";
-    public static final String TINT_ORANGE = "#fff3e0";
-    public static final String TINT_NEUTRAL = "#f8f9fa";
+    public static final String TINT_PRIMARY = "-app-tint-primary";
+    public static final String TINT_SUCCESS = "-app-tint-success";
+    public static final String TINT_DANGER = "-app-tint-danger";
+    public static final String TINT_PURPLE = "-app-tint-purple";
+    public static final String TINT_ORANGE = "-app-tint-orange";
+    public static final String TINT_WARNING = "-app-tint-warning";
+    public static final String TINT_NEUTRAL = "-app-tint-neutral";
 
     // ── CSS-safe font helpers ───────────────────────────────────
 
@@ -193,51 +195,51 @@ public final class TaskStyleUtils {
         return switch (s) {
             case COMPLETED   -> COLOR_SUCCESS;
             case DELAYED     -> COLOR_DANGER;
-            case IN_PROGRESS -> "#f39c12";
-            case CANCELLED   -> "#bdc3c7";
-            case POSTPONED   -> "#9c27b0";
+            case IN_PROGRESS -> COLOR_WARNING;
+            case CANCELLED   -> "-app-border";
+            case POSTPONED   -> COLOR_PURPLE;
             default          -> COLOR_PRIMARY;
         };
     }
 
-    // ── Card row background (light tint per status) ─────────────
+    // ── Card row background (theme-aware tint per status) ───────
 
-    /** Light background tint for full task-card rows. */
+    /** Theme-aware background tint for full task-card rows. */
     public static String statusBackground(TaskStatus s) {
         return switch (s) {
-            case COMPLETED   -> "#f0fff0";
-            case DELAYED     -> "#fff5f5";
-            case IN_PROGRESS -> "#fff8e1";
-            case CANCELLED   -> "#f5f5f5";
-            case POSTPONED   -> "#f3e5f5";
-            default          -> "white";
+            case COMPLETED   -> "-app-status-completed-bg";
+            case DELAYED     -> "-app-status-delayed-bg";
+            case IN_PROGRESS -> "-app-status-progress-bg";
+            case CANCELLED   -> "-app-status-cancelled-bg";
+            case POSTPONED   -> "-app-status-postponed-bg";
+            default          -> "-app-status-open-bg";
         };
     }
 
     // ── Status badge background ─────────────────────────────────
 
-    /** Pastel background for compact status badges. */
+    /** Theme-aware background for compact status badges. */
     public static String statusBadgeBg(TaskStatus s) {
         return switch (s) {
-            case COMPLETED   -> "#e8f5e9";
-            case DELAYED     -> "#ffebee";
-            case IN_PROGRESS -> "#fff3e0";
-            case CANCELLED   -> "#eceff1";
-            case POSTPONED   -> "#f3e5f5";
-            default          -> "#e3f2fd";
+            case COMPLETED   -> "-app-status-completed-badge";
+            case DELAYED     -> "-app-status-delayed-badge";
+            case IN_PROGRESS -> "-app-status-progress-badge";
+            case CANCELLED   -> "-app-status-cancelled-badge";
+            case POSTPONED   -> "-app-status-postponed-badge";
+            default          -> "-app-status-open-badge";
         };
     }
 
-    // ── Badge text colour (dark enough for contrast on pastels) ─
+    // ── Badge text colour ───────────────────────────────────────
 
-    /** Text colour for status badges — dark shades for readability. */
+    /** Text colour for status badges — contrast-checked for light & dark themes. */
     public static String statusTextColor(TaskStatus s) {
         return switch (s) {
             case COMPLETED   -> COLOR_SUCCESS;
             case DELAYED     -> COLOR_DANGER;
-            case IN_PROGRESS -> "#8a4b00";
-            case CANCELLED   -> "#37474f";
-            case POSTPONED   -> "#5e35b1";
+            case IN_PROGRESS -> "-app-status-progress-text";
+            case CANCELLED   -> "-app-status-cancelled-text";
+            case POSTPONED   -> "-app-status-postponed-text";
             default          -> COLOR_PRIMARY;
         };
     }
@@ -259,10 +261,10 @@ public final class TaskStyleUtils {
     // ── Overdue / due-today helpers ─────────────────────────────
 
     /** Red used for overdue task borders and accents. */
-    public static final String OVERDUE_COLOR = "#c0392b";
+    public static final String OVERDUE_COLOR = "-app-overdue";
 
     /** Amber/orange used for "due today" accents. */
-    public static final String DUE_TODAY_COLOR = "#e67e22";
+    public static final String DUE_TODAY_COLOR = "-app-due-today";
 
     /**
      * Returns {@code true} when the task's deadline is strictly before
@@ -290,7 +292,7 @@ public final class TaskStyleUtils {
     }
 
     /** Blue used for reminder accents — informational, not a warning. */
-    public static final String REMINDER_COLOR = "#2980b9";
+    public static final String REMINDER_COLOR = "-app-reminder";
 
     /**
      * Creates a small blue badge showing how long is left before the deadline.
@@ -302,7 +304,7 @@ public final class TaskStyleUtils {
         Label badge = new Label(daysLeft == 0 ? "Due today" : "In " + daysLeft + (daysLeft == 1 ? " day" : " days"));
         badge.setGraphic(iconLabel("\u23F0", 10));
         badge.setPadding(new Insets(2, 6, 2, 6));
-        badge.setStyle("-fx-background-color: #e3f2fd; -fx-background-radius: 10;");
+        badge.setStyle("-fx-background-color: " + TINT_PRIMARY + "; -fx-background-radius: 10;");
         fontBold(badge, 10);
         textColor(badge, REMINDER_COLOR);
         return badge;
@@ -311,7 +313,7 @@ public final class TaskStyleUtils {
     // ── Missed recurring-occurrence helpers ─────────────────────
 
     /** Red used for missed recurring-task occurrence accents. */
-    public static final String MISSED_COLOR = "#e74c3c";
+    public static final String MISSED_COLOR = "-app-missed";
 
     public static String attemptTextColor(StudyGoal goal) {
         return switch (goal.getAttemptOutcome()) {
@@ -356,7 +358,7 @@ public final class TaskStyleUtils {
         Label badge = new Label("Missed");
         badge.setGraphic(iconLabel("\u26A0", 10));
         badge.setPadding(new Insets(2, 6, 2, 6));
-        badge.setStyle("-fx-background-color: #ffebee; -fx-background-radius: 10;");
+        badge.setStyle("-fx-background-color: " + TINT_DANGER + "; -fx-background-radius: 10;");
         fontBold(badge, 10);
         textColor(badge, MISSED_COLOR);
         return badge;
@@ -374,7 +376,7 @@ public final class TaskStyleUtils {
         Label badge = new Label("Missed " + dayName);
         badge.setGraphic(iconLabel("\u26A0", 10));
         badge.setPadding(new Insets(2, 6, 2, 6));
-        badge.setStyle("-fx-background-color: #ffebee; -fx-background-radius: 10;");
+        badge.setStyle("-fx-background-color: " + TINT_DANGER + "; -fx-background-radius: 10;");
         fontBold(badge, 10);
         textColor(badge, MISSED_COLOR);
         return badge;

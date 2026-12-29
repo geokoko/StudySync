@@ -35,6 +35,7 @@ dependencies {
     
     // JavaFX dependencies
     implementation "org.openjfx:javafx-controls:${javafxVersion}"
+    implementation 'io.github.mkpaz:atlantafx-base:3.0.0'
     
     // Jackson for JSON annotations used in entities
     implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310'

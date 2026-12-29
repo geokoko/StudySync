@@ -2,8 +2,12 @@ package com.studysync.presentation.ui.components;
 
 import com.studysync.domain.entity.StudyGoal;
 import com.studysync.domain.service.StudyService;
+import com.studysync.presentation.ui.ModalManager;
 import javafx.event.ActionEvent;
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
 import javafx.scene.Node;
+import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.DateCell;
@@ -15,6 +19,7 @@ import javafx.scene.control.MenuItem;
 import javafx.scene.control.RadioButton;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.ToggleGroup;
+import javafx.scene.layout.HBox;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 
@@ -51,18 +56,23 @@ final class GoalActions {
 
     static MenuButton menu(final StudyGoal goal, final StudyService service, final LocalDate today,
                            final Runnable refresh) {
+        return menu(goal, service, today, refresh, null);
+    }
+
+    static MenuButton menu(final StudyGoal goal, final StudyService service, final LocalDate today,
+                           final Runnable refresh, final ModalManager modalManager) {
         MenuButton menu = new MenuButton("More");
         menu.getStyleClass().addAll("btn-gray", "btn-small");
         menu.setAccessibleText("More actions for goal: " + goal.getDescription());
         if (goal.isDropped()) {
-            add(menu, Action.REOPEN, goal, service, today, refresh);
+            add(menu, Action.REOPEN, goal, service, today, refresh, modalManager);
         } else if (goal.getStatus() == StudyGoal.GoalStatus.ACTIVE) {
             if (goal.getAttemptOutcome() == StudyGoal.AttemptOutcome.PENDING && !goal.getDate().isAfter(today)) {
-                add(menu, Action.MISS, goal, service, today, refresh);
+                add(menu, Action.MISS, goal, service, today, refresh, modalManager);
             } else if (goal.getAttemptOutcome() == StudyGoal.AttemptOutcome.MISSED) {
-                add(menu, Action.RETRY, goal, service, today, refresh);
+                add(menu, Action.RETRY, goal, service, today, refresh, modalManager);
             }
-            add(menu, Action.DROP, goal, service, today, refresh);
+            add(menu, Action.DROP, goal, service, today, refresh, modalManager);
         }
         menu.setVisible(!menu.getItems().isEmpty());
         menu.setManaged(menu.isVisible());
@@ -70,10 +80,121 @@ final class GoalActions {
     }
 
     private static void add(final MenuButton menu, final Action action, final StudyGoal goal,
-                            final StudyService service, final LocalDate today, final Runnable refresh) {
+                            final StudyService service, final LocalDate today, final Runnable refresh,
+                            final ModalManager modalManager) {
         MenuItem item = new MenuItem(action.menuLabel);
-        item.setOnAction(event -> dialog(menu, action, goal, service, today, refresh).showAndWait());
+        item.setOnAction(event -> {
+            if (modalManager != null) {
+                openModal(action, goal, service, today, refresh, modalManager);
+            } else {
+                dialog(menu, action, goal, service, today, refresh).showAndWait();
+            }
+        });
         menu.getItems().add(item);
+    }
+
+    /** Opens the action on the unified in-app {@link ModalManager} overlay stack. */
+    static void openModal(final Action action, final StudyGoal goal, final StudyService service,
+                          final LocalDate today, final Runnable refresh, final ModalManager modalManager) {
+        VBox card = new VBox(12);
+        card.setPadding(new Insets(22));
+        card.getStyleClass().add("modal-card");
+        card.setMaxWidth(440);
+        card.setMaxHeight(Region.USE_PREF_SIZE);
+
+        Label title = new Label(action.title);
+        title.setWrapText(true);
+        TaskStyleUtils.fontBold(title, 17);
+
+        Label description = new Label(goal.getDescription());
+        description.setWrapText(true);
+        description.setMinHeight(Region.USE_PREF_SIZE);
+        TaskStyleUtils.fontSemiBold(description, 13);
+
+        Label explanation = new Label(action.explanation);
+        explanation.setWrapText(true);
+        explanation.setMinHeight(Region.USE_PREF_SIZE);
+
+        card.getChildren().addAll(title, description, explanation);
+
+        TextArea reason = new TextArea();
+        reason.setWrapText(true);
+        reason.setPrefRowCount(3);
+        reason.setPromptText("Not achievable, no longer relevant, or another reason…");
+        if (action == Action.DROP) {
+            card.getChildren().addAll(new Label("Reason (optional)"), reason);
+        }
+
+        DatePicker date = new DatePicker(today);
+        date.setMaxWidth(Double.MAX_VALUE);
+        date.setDayCellFactory(picker -> new DateCell() {
+            @Override
+            public void updateItem(final LocalDate value, final boolean empty) {
+                super.updateItem(value, empty);
+                setDisable(empty || value == null || value.isBefore(today));
+            }
+        });
+        boolean plansAttempt = action == Action.REOPEN || action == Action.RETRY;
+        ChecklistChoice checklist = plansAttempt ? ChecklistChoice.forGoal(goal, date, today) : null;
+        if (plansAttempt) {
+            card.getChildren().addAll(new Label("Planned date"), date);
+        }
+        if (checklist != null) {
+            explanation.setText(action == Action.RETRY
+                    ? "Choose a date for another attempt. Earlier attempts will be kept."
+                    : "Plan a new attempt. Earlier attempts will be kept.");
+            card.getChildren().add(checklist.view);
+        }
+
+        Label error = new Label();
+        error.setWrapText(true);
+        error.setVisible(false);
+        error.setManaged(false);
+        TaskStyleUtils.textColor(error, TaskStyleUtils.COLOR_DANGER);
+        card.getChildren().add(error);
+
+        Button cancelBtn = new Button("Cancel");
+        cancelBtn.getStyleClass().addAll("btn-cancel", "btn-modal");
+        cancelBtn.setOnAction(e -> modalManager.closeTop());
+
+        Button applyBtn = new Button(action.buttonLabel);
+        applyBtn.getStyleClass().addAll(action == Action.DROP ? "btn-gray" : "btn-primary", "btn-modal");
+        if (action != Action.DROP) {
+            applyBtn.setDefaultButton(true);
+        }
+        applyBtn.setOnAction(e -> {
+            try {
+                if (plansAttempt) {
+                    date.commitValue();
+                }
+                boolean changed = switch (action) {
+                    case MISS -> service.markGoalAttemptMissed(goal.getId(), goal.getAttemptId());
+                    case DROP -> service.dropGoal(goal.getId(), reason.getText());
+                    case REOPEN -> service.reopenDroppedGoal(goal.getId(), date.getValue(), checklistValue(checklist));
+                    case RETRY -> service.planGoalAttempt(goal.getId(), date.getValue(), checklistValue(checklist));
+                };
+                if (!changed) {
+                    throw new IllegalStateException(
+                            "This goal has changed. Close this dialog and refresh before trying again.");
+                }
+                modalManager.closeTop();
+                if (refresh != null) {
+                    refresh.run();
+                }
+            } catch (Exception ex) {
+                error.setText(ex.getMessage() == null
+                        ? "Could not update this goal. Please try again." : ex.getMessage());
+                error.setVisible(true);
+                error.setManaged(true);
+            }
+        });
+
+        HBox buttons = new HBox(10, cancelBtn, applyBtn);
+        buttons.setAlignment(Pos.CENTER_RIGHT);
+        card.getChildren().add(buttons);
+
+        Node initialFocus = action == Action.DROP ? reason : (plansAttempt ? date : applyBtn);
+        modalManager.show(card, initialFocus, modalManager::closeTop, false);
     }
 
     /** Package-visible so the same real dialog can be exercised without opening a user database. */

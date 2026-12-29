@@ -670,6 +670,17 @@ public class StudyService {
                 session.getId(), session.getDate(), session.getDurationMinutes(), session.getFocusLevel());
     }
 
+    /** Persists live notes for an active study session so tab switches and restarts never drop them. */
+    public void saveActiveSessionText(StudySession session, String text) {
+        if (session == null || !session.isActive()) {
+            return;
+        }
+        session.setSessionText(text == null ? "" : text);
+        session.updateRealTimeProgress();
+        session.save();
+        markDirtyAndSaveLocally("live session notes update");
+    }
+
     public void addDailyReflection(DailyReflection reflection) {
         reflection.save();
         markDirtyAndSaveLocally("daily reflection save");

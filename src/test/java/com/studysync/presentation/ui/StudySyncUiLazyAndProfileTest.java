@@ -121,10 +121,11 @@ class StudySyncUiLazyAndProfileTest {
                 assertEquals(1, panelMap.size(), "Only the active Calendar tab should be initialized at startup");
             });
 
-            // Active Calendar tab loaded exactly once; hidden tabs never queried services.
+            // Active Calendar tab loaded exactly once; hidden tabs never initialized or queried their views.
             verify(studyService, times(1)).getGoalsInRange(any(), any());
             verify(scoringService, times(1)).scoreByDate(any(), any(), any());
-            verify(studyService, never()).getActiveSession();
+            verify(studyService, never()).getAllGoalsForDate(any());
+            verify(studyService, never()).calculateDailyProgress();
             verify(studyService, never()).getAllDailyReflections();
             verify(categoryService, never()).getCategories();
 
@@ -135,7 +136,8 @@ class StudySyncUiLazyAndProfileTest {
                 tabPane.getSelectionModel().select(1); // Study Planner
             });
             onFx(() -> { });
-            verify(studyService).getActiveSession();
+            verify(studyService).getAllGoalsForDate(any());
+            verify(studyService).calculateDailyProgress();
 
             onFx(() -> {
                 TabPane tabPane = (TabPane) ReflectionTestUtils.getField(ui, "tabPane");

@@ -1,77 +1,199 @@
-@font-face {
-    font-family: 'Roboto';
-    src: url('fonts/Roboto-Regular.ttf');
-}
-
-@font-face {
-    font-family: 'Roboto';
-    font-weight: bold;
-    src: url('fonts/Roboto-Bold.ttf');
-}
-
-@font-face {
-    font-family: 'Noto Emoji';
-    src: url('fonts/NotoEmoji-Regular.ttf');
-}
-
 /*
  * ============================================================
- * FORCE LIGHT THEME
- * JavaFX auto-detects OS dark mode and adjusts Modena's
- * looked-up colors (e.g. white label text). We override the
- * key looked-up colors here so that even if Modena resolves
- * dark-mode values, our author-stylesheet rules win.
+ * STUDYSYNC DESIGN SYSTEM TOKENS (LIGHT & DARK)
+ * Layered on top of AtlantaFX PrimerLight / PrimerDark (with clean
+ * Modena fallback). Every looked-up token is declared on .root
+ * (light defaults) and overridden on .theme-dark so toggling
+ * .theme-dark on a Scene root restyles the entire app live.
  * ============================================================
  */
-.root {
+.root,
+.theme-light {
     -fx-font-family: 'Roboto', 'Noto Emoji', 'System';
-    /* Force light base colors */
-    -fx-base: #ececec;
-    -fx-background: #f4f4f4;
-    -fx-control-inner-background: white;
-    -fx-control-inner-background-alt: derive(-fx-control-inner-background, -2%);
-    /* Explicit dark text color for light theme */
-    -fx-text-base-color: #2c3e50;
-    -fx-text-fill: #2c3e50;
-    -fx-light-text-color: white;
-    -fx-mid-text-color: #2c3e50;
-    -fx-dark-text-color: #2c3e50;
-    /* Accent / focus colors */
-    -fx-accent: #3498db;
-    -fx-focus-color: #3498db;
-    -fx-faint-focus-color: rgba(52, 152, 219, 0.3);
-    /* Mark color (checkboxes etc.) */
-    -fx-mark-color: white;
-    -fx-mark-highlight-color: derive(-fx-mark-color, 20%);
-    /* Background fills */
-    -fx-color: -fx-base;
-    -fx-body-color: #f4f4f4;
+
+    /* Canvas & surfaces */
+    -app-bg: #f6f8fa;
+    -app-bg-alt: #f0f3f6;
+    -app-bg-warm: #f8f7f4;
+    -app-surface: #ffffff;
+    -app-surface-subtle: #f6f8fa;
+    -app-surface-hover: #eef2f6;
+    -app-surface-past: #f8f9fb;
+    -app-border: #d0d7de;
+    -app-border-subtle: #e5e9ef;
+
+    /* Ink */
+    -app-text: #1f2328;
+    -app-text-secondary: #424a53;
+    -app-muted: #656d76;
+
+    /* Semantic accents */
+    -app-primary: #0969da;
+    -app-primary-strong: #0550ae;
+    -app-success: #1a7f37;
+    -app-danger: #cf222e;
+    -app-warning: #9a6700;
+    -app-orange: #bc4c00;
+    -app-purple: #8250df;
+    -app-overdue: #b62324;
+    -app-due-today: #bc4c00;
+    -app-reminder: #0969da;
+    -app-missed: #cf222e;
+
+    /* Semantic soft tints */
+    -app-tint-primary: #ddf4ff;
+    -app-tint-success: #dafbe1;
+    -app-tint-danger: #ffebe9;
+    -app-tint-purple: #fbefff;
+    -app-tint-orange: #fff1e5;
+    -app-tint-warning: #fff8c5;
+    -app-tint-neutral: #f6f8fa;
+
+    /* Task status surfaces & badges */
+    -app-status-open-bg: #ffffff;
+    -app-status-progress-bg: #fff8e1;
+    -app-status-delayed-bg: #fff5f5;
+    -app-status-completed-bg: #f0fff4;
+    -app-status-postponed-bg: #f8f0fc;
+    -app-status-cancelled-bg: #f3f4f6;
+
+    -app-status-open-badge: #ddf4ff;
+    -app-status-progress-badge: #fff1e5;
+    -app-status-delayed-badge: #ffebe9;
+    -app-status-completed-badge: #dafbe1;
+    -app-status-postponed-badge: #fbefff;
+    -app-status-cancelled-badge: #eaeef2;
+
+    -app-status-progress-text: #9a6700;
+    -app-status-cancelled-text: #57606a;
+    -app-status-postponed-text: #6639ba;
+
+    /* Calendar off-day & special chrome */
+    -app-off-bg: #fff8c5;
+    -app-off-border: #e3c160;
+    -app-off-text: #9a6700;
+    -app-retry-border: #f0b77c;
+
+    /* Header & overlays */
+    -app-header-bg: linear-gradient(to right, #1f6feb, #1158c7);
+    -app-header-border: #0d419d;
+    -app-scrim: rgba(15, 23, 42, 0.48);
+    -app-toast-bg: #24292f;
+    -app-toast-text: #ffffff;
+    -app-code-bg: #f4f6f8;
+    -app-btn-neutral-bg: #e5e9ef;
+    -app-btn-neutral-text: #1f2328;
+
+    /* Core JavaFX control defaults */
+    -fx-accent: -app-primary;
+    -fx-focus-color: -app-primary;
+    -fx-faint-focus-color: rgba(9, 105, 218, 0.25);
+    -fx-text-base-color: -app-text;
+    -fx-text-fill: -app-text;
+}
+
+.theme-dark {
+    /* Canvas & surfaces */
+    -app-bg: #0d1117;
+    -app-bg-alt: #0d1117;
+    -app-bg-warm: #12151c;
+    -app-surface: #161b22;
+    -app-surface-subtle: #1c2128;
+    -app-surface-hover: #21262d;
+    -app-surface-past: #13171e;
+    -app-border: #30363d;
+    -app-border-subtle: #21262d;
+
+    /* Ink */
+    -app-text: #e6edf3;
+    -app-text-secondary: #b1bac4;
+    -app-muted: #8b949e;
+
+    /* Semantic accents (AA+ contrast on dark surfaces) */
+    -app-primary: #58a6ff;
+    -app-primary-strong: #79c0ff;
+    -app-success: #3fb950;
+    -app-danger: #f85149;
+    -app-warning: #d29922;
+    -app-orange: #f0883e;
+    -app-purple: #bc8cff;
+    -app-overdue: #ff7b72;
+    -app-due-today: #f0883e;
+    -app-reminder: #58a6ff;
+    -app-missed: #f85149;
+
+    /* Semantic dark tints */
+    -app-tint-primary: #13233a;
+    -app-tint-success: #12261e;
+    -app-tint-danger: #31171a;
+    -app-tint-purple: #251938;
+    -app-tint-orange: #2e1d12;
+    -app-tint-warning: #2b2312;
+    -app-tint-neutral: #1c2128;
+
+    /* Task status surfaces & badges */
+    -app-status-open-bg: #161b22;
+    -app-status-progress-bg: #261e12;
+    -app-status-delayed-bg: #2b1619;
+    -app-status-completed-bg: #12241a;
+    -app-status-postponed-bg: #221830;
+    -app-status-cancelled-bg: #181c22;
+
+    -app-status-open-badge: #13233a;
+    -app-status-progress-badge: #2e1d12;
+    -app-status-delayed-badge: #31171a;
+    -app-status-completed-badge: #12261e;
+    -app-status-postponed-badge: #251938;
+    -app-status-cancelled-badge: #21262d;
+
+    -app-status-progress-text: #e3b341;
+    -app-status-cancelled-text: #8b949e;
+    -app-status-postponed-text: #d2a8ff;
+
+    /* Calendar off-day & special chrome */
+    -app-off-bg: #2b2312;
+    -app-off-border: #6e5214;
+    -app-off-text: #e3b341;
+    -app-retry-border: #7d451c;
+
+    /* Header & overlays */
+    -app-header-bg: linear-gradient(to right, #161b22, #1b2432);
+    -app-header-border: #30363d;
+    -app-scrim: rgba(0, 0, 0, 0.65);
+    -app-toast-bg: #21262d;
+    -app-toast-text: #e6edf3;
+    -app-code-bg: #1c2128;
+    -app-btn-neutral-bg: #21262d;
+    -app-btn-neutral-text: #e6edf3;
+
+    /* Core JavaFX control defaults */
+    -fx-accent: -app-primary;
+    -fx-focus-color: -app-primary;
+    -fx-faint-focus-color: rgba(88, 166, 255, 0.25);
+    -fx-text-base-color: -app-text;
+    -fx-text-fill: -app-text;
 }
 
 /*
  * ============================================================
- * GLOBAL TEXT COLOR OVERRIDES
- * These rules ensure ALL text-bearing controls render with
- * dark text on our light backgrounds, regardless of what
- * Modena's ladder() functions compute from the OS theme.
+ * BASE CONTROLS
+ * Uses -app-* tokens so both PrimerLight and PrimerDark (plus
+ * Modena fallback) maintain crisp contrast and accessible focus.
  * ============================================================
  */
-/* Labels only, not their inner `.text` node: a label's text is drawn by a
-   child Text whose -fx-fill, when a rule sets it, overwrites the label's
-   -fx-text-fill. A global `.text` rule would therefore make every label
-   colour rule below (muted, selected row, tooltip, calendar) dead. */
+/* Labels only, never a broad `.text` rule (which would disable class-based -fx-text-fill). */
 .label {
-    -fx-text-fill: #2c3e50;
+    -fx-text-fill: -app-text;
 }
 
-/* An icon label used as another label's graphic takes that label's colour */
+/* An icon label used as another label's graphic inherits that label's colour. */
 .label .label {
     -fx-text-fill: inherit;
 }
 
 .button {
-    -fx-text-fill: #2c3e50;
-    -fx-background-radius: 5;
+    -fx-background-radius: 6;
+    -fx-border-radius: 6;
     -fx-font-weight: bold;
     -fx-cursor: hand;
     -fx-alignment: center;
@@ -84,115 +206,59 @@
 }
 
 .button:hover {
-    -fx-opacity: 0.8;
+    -fx-opacity: 0.9;
 }
 
-.check-box {
-    -fx-text-fill: #2c3e50;
+.check-box,
+.radio-button,
+.toggle-button,
+.choice-box,
+.menu-button {
+    -fx-text-fill: -app-text;
 }
 
-.check-box .box {
-    -fx-background-color: white;
-    -fx-border-color: #bdc3c7;
-    -fx-border-radius: 3;
-    -fx-background-radius: 3;
-}
-
-.check-box:selected .mark {
-    -fx-background-color: white;
-}
-
-.check-box:selected .box {
-    -fx-background-color: #3498db;
-    -fx-border-color: #2980b9;
-}
-
-.radio-button {
-    -fx-text-fill: #2c3e50;
-}
-
-/* The dot is drawn in -fx-mark-color, which .root sets to white; fill the circle as for checkboxes. */
-.radio-button:selected > .radio {
-    -fx-background-color: #3498db;
-    -fx-border-color: #2980b9;
-    -fx-border-radius: 1em;
-}
-
-/* The inner text node also carries .text, which the rule above turns dark */
 .hyperlink,
 .hyperlink .text {
-    -fx-text-fill: #3498db;
-    -fx-fill: #3498db;
-}
-
-.toggle-button {
-    -fx-text-fill: #2c3e50;
-}
-
-.choice-box {
-    -fx-text-fill: #2c3e50;
-}
-
-.menu-button {
-    -fx-text-fill: #2c3e50;
+    -fx-text-fill: -app-primary;
+    -fx-fill: -app-primary;
 }
 
 .titled-pane > .title > .text {
-    -fx-fill: #2c3e50;
-}
-
-/* The arrow is drawn in -fx-mark-color, which .root sets to white for checkbox ticks. */
-.titled-pane > .title > .arrow-button > .arrow {
-    -fx-background-color: #2c3e50;
+    -fx-fill: -app-text;
 }
 
 .tooltip {
-    -fx-text-fill: white;
-    -fx-background-color: rgba(44, 62, 80, 0.9);
-    -fx-background-radius: 4;
+    -fx-text-fill: -app-toast-text;
+    -fx-background-color: -app-toast-bg;
+    -fx-background-radius: 5;
+    -fx-border-color: -app-border;
+    -fx-border-radius: 5;
+    -fx-padding: 5 8;
 }
 
 /*
  * ============================================================
- * INPUT CONTROLS
+ * INPUTS & LISTS
  * ============================================================
  */
 .text-field,
-.password-field {
-    -fx-text-fill: #2c3e50;
-    -fx-prompt-text-fill: #95a5a6;
-    -fx-background-color: white;
-    -fx-background-radius: 5;
-    -fx-border-radius: 5;
-    -fx-border-color: #bdc3c7;
+.password-field,
+.text-area,
+.combo-box,
+.date-picker {
+    -fx-background-radius: 6;
+    -fx-border-radius: 6;
 }
 
-.text-area {
-    -fx-text-fill: #2c3e50;
-    -fx-prompt-text-fill: #95a5a6;
-    -fx-background-color: white;
-    -fx-background-radius: 5;
-    -fx-border-radius: 5;
-    -fx-border-color: #bdc3c7;
+.text-field:focused,
+.text-area:focused,
+.combo-box:focused,
+.date-picker:focused {
+    -fx-border-color: -app-primary;
 }
 
-.text-area .content {
-    -fx-background-color: white;
-}
-
-.combo-box {
-    -fx-background-radius: 5;
-    -fx-border-radius: 5;
-    -fx-border-color: #bdc3c7;
-}
-
-.combo-box .list-cell {
-    -fx-text-fill: #2c3e50;
-}
-
-.combo-box-popup .list-view .list-cell {
-    -fx-text-fill: #2c3e50;
-    -fx-background-color: white;
+.combo-box-popup .list-view {
+    -fx-min-height: 0;
 }
 
 .combo-box-popup .list-view .list-cell:empty {
@@ -202,155 +268,106 @@
     -fx-background-color: transparent;
 }
 
-.combo-box-popup .list-view .list-cell:hover {
-    -fx-background-color: #ecf0f1;
-}
-
-.combo-box-popup .list-view .list-cell:selected {
-    -fx-background-color: #3498db;
-    -fx-text-fill: white;
-}
-
-.date-picker {
-    -fx-background-radius: 5;
-    -fx-border-radius: 5;
-    -fx-border-color: #bdc3c7;
-}
-
-.date-picker .text-field {
-    -fx-text-fill: #2c3e50;
-}
-
-.text-field:focused, .text-area:focused, .combo-box:focused, .date-picker:focused {
-    -fx-border-color: #3498db;
-}
-
-.spinner .text-field {
-    -fx-text-fill: #2c3e50;
-}
-
-/*
- * ============================================================
- * LIST / TABLE / TREE VIEWS
- * ============================================================
- */
 .list-view {
-    -fx-background-color: white;
-    -fx-background-radius: 5;
-    -fx-border-radius: 5;
-    -fx-border-color: #bdc3c7;
+    -fx-background-color: -app-surface;
+    -fx-background-radius: 6;
+    -fx-border-radius: 6;
+    -fx-border-color: -app-border;
 }
 
 .list-view .list-cell {
-    -fx-text-fill: #2c3e50;
+    -fx-text-fill: -app-text;
     -fx-background-color: transparent;
 }
 
 .list-view .list-cell:filled:hover {
-    -fx-background-color: #ecf0f1;
+    -fx-background-color: -app-surface-hover;
 }
 
 .list-view .list-cell:filled:selected {
-    -fx-background-color: #3498db;
+    -fx-background-color: -app-primary;
     -fx-text-fill: white;
 }
 
-/* Muted text in a list cell. A class, not an inline colour, so that the
-   selected-row rule below can still turn it white. */
 .list-cell .cell-muted {
-    -fx-text-fill: #7f8c8d;
+    -fx-text-fill: -app-muted;
 }
 
-.list-view .list-cell:filled:selected .label {
+.list-view .list-cell:filled:selected .label,
+.list-view .list-cell:filled:selected .cell-muted {
     -fx-text-fill: white;
 }
 
-.table-view .column-header .label {
-    -fx-text-fill: #2c3e50;
-}
-
-.table-row-cell {
-    -fx-text-fill: #2c3e50;
-}
-
-.table-row-cell .text {
-    -fx-fill: #2c3e50;
-}
-
-.table-row-cell:selected .text {
-    -fx-fill: white;
-}
-
-.tree-view .tree-cell {
-    -fx-text-fill: #2c3e50;
-}
-
-.tree-view .tree-cell:selected {
-    -fx-text-fill: white;
+.date-cell-disabled {
+    -fx-background-color: -app-surface-subtle;
+    -fx-opacity: 0.55;
 }
 
 /*
  * ============================================================
- * TABS
+ * TABS (Scoped so nested TabPanes keep natural widths)
  * ============================================================
  */
-.tab-pane {
-    -fx-tab-min-width: 150px;
-    -fx-tab-max-width: 150px;
+.tab-pane.main-tabs {
+    -fx-tab-min-width: 145px;
+    -fx-tab-max-width: 175px;
 }
 
-/* The calendar's side panel is narrower than two of the main window's tabs */
 .tab-pane.cal-sidebar {
     -fx-tab-min-width: 0;
     -fx-tab-max-width: 200px;
 }
 
+.tab-pane > .tab-header-area > .tab-header-background {
+    -fx-background-color: -app-surface-subtle;
+    -fx-border-color: transparent transparent -app-border transparent;
+    -fx-border-width: 0 0 1 0;
+}
+
 .tab {
-    -fx-background-color: #ecf0f1;
-    -fx-text-fill: #2c3e50;
+    -fx-background-color: transparent;
     -fx-font-weight: bold;
+    -fx-padding: 6 12;
 }
 
 .tab .tab-label {
-    -fx-text-fill: #2c3e50;
+    -fx-text-fill: -app-text-secondary;
+}
+
+.tab:hover .tab-label {
+    -fx-text-fill: -app-text;
 }
 
 .tab:selected {
-    -fx-background-color: #3498db;
-    -fx-text-fill: white;
+    -fx-background-color: -app-surface;
+    -fx-border-color: -app-primary transparent transparent transparent;
+    -fx-border-width: 2 0 0 0;
 }
 
 .tab:selected .tab-label {
-    -fx-text-fill: white;
+    -fx-text-fill: -app-primary;
 }
 
 /*
  * ============================================================
- * DIALOGS / ALERTS
+ * DIALOGS / ALERTS (OS-level close / startup alerts)
  * ============================================================
  */
 .dialog-pane {
-    -fx-background-color: white;
+    -fx-background-color: -app-surface;
 }
 
-.dialog-pane .label {
-    -fx-text-fill: #2c3e50;
-}
-
-.dialog-pane .content.label {
-    -fx-text-fill: #2c3e50;
-}
-
-.dialog-pane .header-panel .label {
-    -fx-text-fill: #2c3e50;
-}
-
+.dialog-pane .label,
+.dialog-pane .content.label,
+.dialog-pane .header-panel .label,
 .alert .label {
-    -fx-text-fill: #2c3e50;
+    -fx-text-fill: -app-text;
 }
 
-/* The dialog rules above are at least as specific as `.label .label`, so an icon
-   label used as a graphic inside a dialog needs its own inherit rule. */
+.dialog-pane .header-panel {
+    -fx-background-color: -app-surface-subtle;
+}
+
 .dialog-pane .label .label,
 .alert .label .label {
     -fx-text-fill: inherit;
@@ -358,23 +375,40 @@
 
 /*
  * ============================================================
- * SCROLL PANE / MISC CONTAINERS
+ * SCROLL PANE & SPLIT PANE CONTAINERS
  * ============================================================
  */
-.scroll-pane {
+.scroll-pane,
+.scroll-pane > .viewport,
+.transparent-bg,
+.transparent-bg > .viewport {
     -fx-background-color: transparent;
 }
 
-.scroll-pane > .viewport {
+.split-pane {
     -fx-background-color: transparent;
+    -fx-padding: 0;
+}
+
+.split-pane > .split-pane-divider {
+    -fx-background-color: -app-border-subtle;
+    -fx-padding: 0 2 0 2;
 }
 
 .progress-bar {
     -fx-background-radius: 10;
 }
 
-.separator {
-    -fx-background-color: #ecf0f1;
+.separator *.line {
+    -fx-border-color: -app-border-subtle;
+}
+
+.tab-content-area {
+    -fx-background-color: transparent;
+}
+
+.tab-pane > .tab-content-area {
+    -fx-padding: 0;
 }
 
 .tab-content-area .scroll-pane {
@@ -384,112 +418,162 @@
     -fx-vbar-policy: as-needed;
 }
 
-.tab-content-area .scroll-pane .viewport {
-    -fx-background-color: transparent;
-}
-
+.tab-content-area .scroll-pane .viewport,
 .tab-content-area .scroll-pane .content {
     -fx-background-color: transparent;
 }
 
-/* Fix for nested TabPane in task views */
-.tab-content-area {
-    -fx-background-color: transparent;
-}
-
-.tab-pane > .tab-content-area {
-    -fx-padding: 0;
-}
-
-/* Ensure tab content properly fills available space */
-.tab-pane .tab-content-area .scroll-pane {
-    -fx-background-color: transparent;
-}
-
-.tab-pane .tab-content-area .scroll-pane > .viewport {
-    -fx-background-color: transparent;
-}
-
-/* ListView within tab content should expand properly */
 .tab-content-area .list-view {
     -fx-min-height: 100px;
 }
 
-/* ComboBox popups must fit their items, not inherit page-level ListView sizing. */
-.combo-box-popup .list-view {
-    -fx-min-height: 0;
+/*
+ * ============================================================
+ * APP HEADER, ACTIVE SESSION PILL & THEME TOGGLE
+ * ============================================================
+ */
+.app-header {
+    -fx-background-color: -app-header-bg;
+    -fx-border-color: -app-header-border;
+    -fx-border-width: 0 0 1 0;
+    -fx-padding: 9 16 9 16;
+}
+
+.app-header-title {
+    -fx-text-fill: white;
+}
+
+.header-btn {
+    -fx-background-color: rgba(255, 255, 255, 0.16);
+    -fx-text-fill: white;
+    -fx-border-color: rgba(255, 255, 255, 0.35);
+    -fx-border-radius: 6;
+    -fx-background-radius: 6;
+    -fx-font-weight: bold;
+    -fx-padding: 5 11;
+}
+
+.header-btn:hover {
+    -fx-background-color: rgba(255, 255, 255, 0.26);
+    -fx-border-color: rgba(255, 255, 255, 0.6);
+    -fx-opacity: 1.0;
+}
+
+.header-pill {
+    -fx-background-color: rgba(255, 255, 255, 0.14);
+    -fx-background-radius: 14;
+    -fx-border-color: rgba(255, 255, 255, 0.28);
+    -fx-border-radius: 14;
+    -fx-padding: 4 10;
+    -fx-font-weight: bold;
+    -fx-font-size: 12px;
+    -fx-text-fill: white;
+}
+
+.header-pill:hover {
+    -fx-background-color: rgba(255, 255, 255, 0.24);
+    -fx-opacity: 1.0;
+}
+
+.header-pill-success {
+    -fx-text-fill: #b9f6ca;
+}
+
+.header-pill-warning {
+    -fx-text-fill: #ffe082;
+}
+
+.header-session-pill {
+    -fx-background-color: rgba(22, 163, 74, 0.28);
+    -fx-border-color: rgba(134, 239, 172, 0.65);
+    -fx-border-radius: 16;
+    -fx-background-radius: 16;
+    -fx-padding: 3 6 3 10;
+}
+
+.header-session-jump {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+    -fx-text-fill: white;
+    -fx-padding: 2 6 2 2;
+    -fx-font-size: 12px;
+    -fx-font-weight: bold;
+}
+
+.header-session-jump:hover {
+    -fx-background-color: rgba(255, 255, 255, 0.14);
+    -fx-background-radius: 10;
+    -fx-opacity: 1.0;
+}
+
+.header-session-stop {
+    -fx-background-color: #dc2626;
+    -fx-text-fill: white;
+    -fx-background-radius: 12;
+    -fx-border-radius: 12;
+    -fx-padding: 2 9;
+    -fx-font-size: 11px;
+    -fx-font-weight: bold;
+}
+
+.header-session-stop:hover {
+    -fx-background-color: #b91c1c;
+    -fx-opacity: 1.0;
 }
 
 /*
  * ============================================================
- * CONTEXT MENUS
+ * PANEL BACKGROUNDS & SECTION CARDS (No scrollable dropshadows)
  * ============================================================
  */
-.context-menu {
-    -fx-background-color: white;
-    -fx-border-color: #bdc3c7;
-    -fx-border-radius: 4;
-    -fx-background-radius: 4;
-}
-
-.menu-item .label {
-    -fx-text-fill: #2c3e50;
-}
-
-.menu-item:hover .label {
-    -fx-text-fill: white;
-}
-
-.menu-item:focused .label {
-    -fx-text-fill: white;
-}
-
-/*
- * ============================================================
- * APPLICATION CSS CLASSES
- * Reusable style classes to replace inline setStyle() calls.
- * ============================================================
- */
-
-/* PANEL BACKGROUNDS */
 .panel-bg {
-    -fx-background-color: linear-gradient(to bottom, #f8f9fa, #e9ecef);
+    -fx-background-color: -app-bg;
 }
 
 .panel-bg-alt {
-    -fx-background-color: linear-gradient(to bottom, #f1f2f6, #dfe4ea);
+    -fx-background-color: -app-bg-alt;
 }
 
 .panel-bg-warm {
-    -fx-background-color: linear-gradient(to bottom, #faf9f7, #f4f3f1);
+    -fx-background-color: -app-bg-warm;
 }
 
-/* SECTION CARDS */
-.section-card {
-    -fx-background-color: white;
-    -fx-background-radius: 10;
-    -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.1), 5, 0, 0, 2);
-    -fx-padding: 20;
-}
-
+.section-card,
 .section-card-light {
-    -fx-background-color: white;
+    -fx-background-color: -app-surface;
     -fx-background-radius: 10;
-    -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.08), 6, 0, 0, 2);
-    -fx-padding: 20;
+    -fx-border-color: -app-border;
+    -fx-border-radius: 10;
+    -fx-border-width: 1;
+    -fx-padding: 18;
 }
 
 .section-card-flat {
-    -fx-background-color: white;
+    -fx-background-color: -app-surface;
     -fx-background-radius: 10;
-    -fx-padding: 15;
+    -fx-border-color: -app-border;
+    -fx-border-radius: 10;
+    -fx-border-width: 1;
+    -fx-padding: 14;
 }
 
-/* TASK LIST AND DETAILS */
+.stat-card {
+    -fx-background-color: -app-surface;
+    -fx-background-radius: 10;
+    -fx-border-radius: 10;
+    -fx-border-width: 1.5;
+    -fx-padding: 14;
+}
+
+/*
+ * ============================================================
+ * TASK LIST & DETAILS
+ * ============================================================
+ */
 .task-list-row {
     -fx-background-color: -fx-base;
     -fx-background-radius: 8;
-    -fx-border-color: #dfe4ea;
+    -fx-border-color: -app-border;
     -fx-border-radius: 8;
     -fx-padding: 10;
     -fx-alignment: center-left;
@@ -497,107 +581,116 @@
 }
 
 .task-list-row:hover {
-    -fx-background-color: derive(-fx-base, -4%);
+    -fx-border-color: -app-primary;
 }
 
 .task-list-row:selected {
-    -fx-border-color: #3498db;
+    -fx-border-color: -app-primary;
     -fx-border-width: 2;
     -fx-padding: 9;
 }
 
 .task-list-row:focused {
-    -fx-border-color: #245c85;
+    -fx-border-color: -app-primary-strong;
     -fx-border-width: 2;
     -fx-padding: 9;
     -fx-border-style: dashed;
 }
 
 .task-details {
-    -fx-background-color: white;
+    -fx-background-color: -app-surface;
 }
 
 .task-goal-card {
-    -fx-background-color: white;
+    -fx-background-color: -app-surface-subtle;
     -fx-background-radius: 6;
-    -fx-border-color: #dee2e6;
+    -fx-border-color: -app-border;
     -fx-border-radius: 6;
 }
 
-/* BUTTONS */
+.form-subsection-info {
+    -fx-background-color: -app-tint-primary;
+    -fx-background-radius: 6;
+    -fx-border-color: -app-border;
+    -fx-border-radius: 6;
+    -fx-padding: 10;
+}
+
+/*
+ * ============================================================
+ * SEMANTIC BUTTONS
+ * ============================================================
+ */
 .btn-primary {
-    -fx-background-color: #3498db;
+    -fx-background-color: #1f6feb;
     -fx-text-fill: white;
-    -fx-background-radius: 5;
 }
 
 .btn-success {
-    -fx-background-color: #27ae60;
+    -fx-background-color: #1f883d;
     -fx-text-fill: white;
-    -fx-background-radius: 5;
-}
-
-.btn-danger {
-    -fx-background-color: #e74c3c;
-    -fx-text-fill: white;
-    -fx-background-radius: 5;
-}
-
-.btn-warning {
-    -fx-background-color: #f39c12;
-    -fx-text-fill: white;
-    -fx-background-radius: 5;
-}
-
-.btn-cancel {
-    -fx-background-color: #95a5a6;
-    -fx-text-fill: white;
-    -fx-background-radius: 5;
-}
-
-.btn-purple {
-    -fx-background-color: #9b59b6;
-    -fx-text-fill: white;
-    -fx-background-radius: 5;
-}
-
-.btn-orange {
-    -fx-background-color: #e67e22;
-    -fx-text-fill: white;
-    -fx-background-radius: 5;
-}
-
-.btn-google {
-    -fx-background-color: #4285F4;
-    -fx-text-fill: white;
-    -fx-background-radius: 6;
-}
-
-.btn-gray {
-    -fx-background-color: #bdc3c7;
-    -fx-text-fill: #2c3e50;
-    -fx-background-radius: 6;
 }
 
 .btn-success-alt {
-    -fx-background-color: #2ecc71;
+    -fx-background-color: #238636;
     -fx-text-fill: white;
-    -fx-background-radius: 5;
 }
 
-.btn-orange-download {
-    -fx-background-color: #f39c12;
+.btn-danger {
+    -fx-background-color: #cf222e;
     -fx-text-fill: white;
-    -fx-background-radius: 6;
+}
+
+.btn-warning {
+    -fx-background-color: #bf8700;
+    -fx-text-fill: white;
+}
+
+.btn-cancel {
+    -fx-background-color: -app-btn-neutral-bg;
+    -fx-text-fill: -app-btn-neutral-text;
+    -fx-border-color: -app-border;
+    -fx-border-width: 1;
+}
+
+.btn-purple {
+    -fx-background-color: #8250df;
+    -fx-text-fill: white;
+}
+
+.btn-orange,
+.btn-orange-download {
+    -fx-background-color: #d97706;
+    -fx-text-fill: white;
+}
+
+.btn-google {
+    -fx-background-color: #2563eb;
+    -fx-text-fill: white;
+}
+
+.btn-gray {
+    -fx-background-color: -app-btn-neutral-bg;
+    -fx-text-fill: -app-btn-neutral-text;
+    -fx-border-color: -app-border;
+    -fx-border-width: 1;
 }
 
 .btn-small {
     -fx-font-size: 11px;
     -fx-padding: 4 10;
-    -fx-background-radius: 4;
+    -fx-background-radius: 5;
+    -fx-border-radius: 5;
 }
 
-/* Modena pads a menu button's label and arrow too; drop it so small menus match small buttons. */
+.btn-compact {
+    -fx-padding: 3 8;
+}
+
+.btn-modal {
+    -fx-padding: 8 18;
+}
+
 .menu-button.btn-small > .label {
     -fx-padding: 0;
 }
@@ -607,69 +700,139 @@
 }
 
 .planner-view-toggle {
-    -fx-background-color: #ecf0f1;
-    -fx-text-fill: #2c3e50;
-    -fx-background-radius: 4;
-    -fx-border-color: #bdc3c7;
-    -fx-border-radius: 4;
+    -fx-background-color: -app-surface-subtle;
+    -fx-text-fill: -app-text;
+    -fx-background-radius: 5;
+    -fx-border-color: -app-border;
+    -fx-border-radius: 5;
 }
 
 .planner-view-toggle:selected {
-    -fx-background-color: #3498db;
+    -fx-background-color: #1f6feb;
     -fx-text-fill: white;
-    -fx-border-color: #2980b9;
+    -fx-border-color: #1f6feb;
 }
 
-/* MODAL CONTENT */
-.modal-content {
-    -fx-background-color: white;
+/*
+ * ============================================================
+ * MODALS & TOAST OVERLAYS
+ * ============================================================
+ */
+.modal-scrim {
+    -fx-background-color: -app-scrim;
+}
+
+.modal-content,
+.modal-content-light,
+.modal-card {
+    -fx-background-color: -app-surface;
     -fx-background-radius: 10;
-    -fx-effect: dropshadow(three-pass-box, rgba(0,0,0,0.5), 10, 0, 0, 0);
+    -fx-border-color: -app-border;
+    -fx-border-radius: 10;
+    -fx-border-width: 1;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.35), 18, 0, 0, 6);
 }
 
-.modal-content-light {
-    -fx-background-color: white;
-    -fx-background-radius: 10;
-    -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.3), 12, 0, 0, 4);
+.modal-section {
+    -fx-background-color: -app-surface-subtle;
+    -fx-background-radius: 8;
+    -fx-border-color: -app-border-subtle;
+    -fx-border-radius: 8;
+    -fx-padding: 14;
 }
 
-/* TRANSPARENT CONTAINERS */
-/* Clears the backgrounds only. Redefining -fx-background instead would also turn
-   every Modena colour derived from it (tab headers, separators, borders) black in
-   everything below, such as the calendar's side panel. */
-.transparent-bg,
-.transparent-bg > .viewport {
+.modal-section-warm {
+    -fx-background-color: -app-tint-warning;
+    -fx-background-radius: 8;
+    -fx-border-color: -app-border-subtle;
+    -fx-border-radius: 8;
+    -fx-padding: 14;
+}
+
+.modal-section-info {
+    -fx-background-color: -app-tint-primary;
+    -fx-background-radius: 8;
+    -fx-border-color: -app-border-subtle;
+    -fx-border-radius: 8;
+    -fx-padding: 14;
+}
+
+.session-details-header {
+    -fx-background-color: -app-header-bg;
+    -fx-background-radius: 10 10 0 0;
+    -fx-padding: 18;
+}
+
+.toast-host {
+    -fx-padding: 16;
+}
+
+.toast-pill {
+    -fx-background-color: -app-toast-bg;
+    -fx-background-radius: 8;
+    -fx-border-color: -app-border;
+    -fx-border-radius: 8;
+    -fx-border-width: 1;
+    -fx-padding: 10 14;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.28), 12, 0, 0, 4);
+}
+
+.toast-pill .label {
+    -fx-text-fill: -app-toast-text;
+}
+
+.toast-success {
+    -fx-border-color: -app-success;
+    -fx-border-width: 1 1 1 4;
+}
+
+.toast-error {
+    -fx-border-color: -app-danger;
+    -fx-border-width: 1 1 1 4;
+}
+
+.toast-info {
+    -fx-border-color: -app-primary;
+    -fx-border-width: 1 1 1 4;
+}
+
+.toast-close {
     -fx-background-color: transparent;
+    -fx-text-fill: -app-toast-text;
+    -fx-padding: 0 4;
+    -fx-font-size: 11px;
 }
 
-/* CALENDAR
- * Day cells carry their state as pseudo-classes (:today, :selected, :past,
- * :outside, :off, :drop) so selecting a day or hovering a drop restyles the
- * cell without rebuilding it. Later rules win over earlier ones. */
+/*
+ * ============================================================
+ * CALENDAR
+ * ============================================================
+ */
 .cal-weekday {
-    -fx-background-color: #ecf0f1;
-    -fx-background-radius: 4;
+    -fx-background-color: -app-surface-subtle;
+    -fx-background-radius: 5;
     -fx-padding: 6;
     -fx-alignment: center;
     -fx-font-weight: bold;
     -fx-font-size: 12px;
+    -fx-text-fill: -app-text-secondary;
 }
 
 .cal-cell {
-    -fx-background-color: white;
+    -fx-background-color: -app-surface;
     -fx-background-radius: 6;
-    -fx-border-color: #dfe4ea;
+    -fx-border-color: -app-border-subtle;
     -fx-border-radius: 6;
     -fx-padding: 6 8 6 8;
     -fx-cursor: hand;
 }
 
 .cal-cell:hover {
-    -fx-background-color: #f4f6f8;
+    -fx-background-color: -app-surface-hover;
 }
 
 .cal-cell:past {
-    -fx-background-color: #fafafa;
+    -fx-background-color: -app-surface-past;
 }
 
 .cal-cell:outside {
@@ -677,23 +840,23 @@
 }
 
 .cal-cell:off {
-    -fx-background-color: #fdf0d5;
+    -fx-background-color: -app-off-bg;
 }
 
 .cal-cell:today {
-    -fx-background-color: #e3f2fd;
-    -fx-border-color: #3498db;
+    -fx-background-color: -app-tint-primary;
+    -fx-border-color: -app-primary;
     -fx-border-width: 2;
 }
 
 .cal-cell:selected {
-    -fx-border-color: #2c3e50;
+    -fx-border-color: -app-text;
     -fx-border-width: 2;
 }
 
 .cal-cell:drop {
-    -fx-background-color: #f3e5f5;
-    -fx-border-color: #9b59b6;
+    -fx-background-color: -app-tint-purple;
+    -fx-border-color: -app-purple;
     -fx-border-width: 2;
     -fx-border-style: segments(6, 4);
 }
@@ -704,27 +867,27 @@
 }
 
 .cal-cell:past .cal-day-number {
-    -fx-text-fill: #7f8c8d;
+    -fx-text-fill: -app-muted;
 }
 
 .cal-cell:today .cal-day-number {
-    -fx-text-fill: #3498db;
+    -fx-text-fill: -app-primary;
 }
 
 .cal-minutes {
     -fx-font-size: 10px;
-    -fx-text-fill: #7f8c8d;
+    -fx-text-fill: -app-muted;
 }
 
 .cal-off-label {
     -fx-font-size: 10px;
     -fx-font-weight: bold;
-    -fx-text-fill: #d68910;
+    -fx-text-fill: -app-off-text;
 }
 
 .cal-more {
     -fx-font-size: 10px;
-    -fx-text-fill: #7f8c8d;
+    -fx-text-fill: -app-muted;
     -fx-padding: 0 0 0 14;
 }
 
@@ -734,39 +897,80 @@
 }
 
 .cal-draggable:hover {
-    -fx-background-color: #f3e5f5;
+    -fx-background-color: -app-tint-purple;
     -fx-cursor: move;
 }
 
 .cal-bar-track {
-    -fx-background-color: #ecf0f1;
+    -fx-background-color: -app-surface-hover;
     -fx-background-radius: 3;
 }
 
 .cal-plan-item {
-    -fx-background-color: white;
+    -fx-background-color: -app-surface;
     -fx-background-radius: 6;
-    -fx-border-color: #dfe4ea;
+    -fx-border-color: -app-border;
     -fx-border-radius: 6;
     -fx-padding: 8 10 8 10;
     -fx-cursor: move;
 }
 
 .cal-plan-item:hover {
-    -fx-background-color: #faf5fc;
-    -fx-border-color: #9b59b6;
+    -fx-background-color: -app-tint-purple;
+    -fx-border-color: -app-purple;
 }
 
 .cal-plan-item:focused,
 .planner-goals:drop {
-    -fx-border-color: #9b59b6;
+    -fx-border-color: -app-purple;
     -fx-border-radius: 6;
 }
 
+.cal-off-card {
+    -fx-background-color: -app-off-bg;
+    -fx-border-color: -app-off-border;
+    -fx-border-radius: 10;
+    -fx-background-radius: 10;
+    -fx-padding: 14;
+}
+
+.cal-reflection-card {
+    -fx-background-color: -app-tint-orange;
+    -fx-border-color: -app-border;
+    -fx-border-radius: 10;
+    -fx-background-radius: 10;
+    -fx-padding: 14;
+}
+
+.cal-insights-card {
+    -fx-background-color: -app-tint-success;
+    -fx-border-color: -app-border;
+    -fx-border-radius: 10;
+    -fx-background-radius: 10;
+    -fx-padding: 14;
+}
+
+.cal-session-card {
+    -fx-background-color: -app-tint-primary;
+    -fx-background-radius: 8;
+    -fx-border-color: -app-primary;
+    -fx-border-radius: 8;
+}
+
+.cal-task-line {
+    -fx-padding: 3 0 3 0;
+}
+
+/*
+ * ============================================================
+ * STUDY PLANNER
+ * ============================================================
+ */
 .planner-session-bar {
-    -fx-background-color: white;
+    -fx-background-color: -app-surface;
     -fx-padding: 12 20;
-    -fx-border-color: transparent transparent #dfe4ea transparent;
+    -fx-border-color: transparent transparent -app-border transparent;
+    -fx-border-width: 0 0 1 0;
 }
 
 .planner-goal-row {
@@ -774,13 +978,11 @@
     -fx-background-radius: 6;
 }
 
-/* A heading in the goal list when it is grouped by task or status */
 .planner-goal-group-header {
     -fx-padding: 0 2 4 2;
-    -fx-border-color: transparent transparent #e5e8eb transparent;
+    -fx-border-color: transparent transparent -app-border-subtle transparent;
 }
 
-/* Keep task summaries visible in the native disclosure header when its goals are collapsed. */
 .planner-task-goals > .title {
     -fx-padding: 8 10;
 }
@@ -796,24 +998,44 @@
     -fx-padding: 8 0 0 0;
 }
 
-/* A missed goal waiting for a retry (TaskStyleUtils.retryBackgroundColor) */
 .planner-retry-row {
-    -fx-background-color: #fff3e0;
+    -fx-background-color: -app-tint-orange;
     -fx-background-radius: 6;
-    -fx-border-color: #f8d1a8;
+    -fx-border-color: -app-retry-border;
     -fx-border-radius: 6;
     -fx-padding: 8 10 8 10;
 }
 
-/* The day's scheduled recurring tasks, under the planner's date */
+.planner-metric-card {
+    -fx-background-radius: 8;
+    -fx-border-color: -app-border;
+    -fx-border-radius: 8;
+}
+
+.session-card {
+    -fx-background-color: -app-surface;
+    -fx-background-radius: 8;
+    -fx-border-color: -app-primary;
+    -fx-border-radius: 8;
+    -fx-border-width: 1;
+}
+
+.session-card-incomplete {
+    -fx-background-color: -app-tint-orange;
+    -fx-background-radius: 8;
+    -fx-border-color: -app-orange;
+    -fx-border-radius: 8;
+    -fx-border-width: 1;
+}
+
 .plan-scheduled {
     -fx-padding: 2 0 2 0;
 }
 
 .plan-scheduled-chip {
-    -fx-background-color: white;
+    -fx-background-color: -app-surface;
     -fx-background-radius: 14;
-    -fx-border-color: #dfe4ea;
+    -fx-border-color: -app-border;
     -fx-border-radius: 14;
     -fx-padding: 4 10 4 10;
 }
@@ -825,46 +1047,79 @@
     -fx-padding: 4 10 4 10;
 }
 
-/* Planning tiles (Needs a plan): size comes from their TilePane */
 .plan-tile {
     -fx-padding: 8 10 8 10;
 }
 
-/* A section of Needs a plan after the main list, such as Coming up */
 .plan-section-heading {
-    -fx-border-color: #e3e7eb transparent transparent transparent;
+    -fx-border-color: -app-border-subtle transparent transparent transparent;
     -fx-border-width: 1 0 0 0;
     -fx-padding: 12 0 0 0;
 }
 
-/* A listed parent heading its family: reads as a heading until hovered or focused */
 .cal-plan-item.plan-family-header {
-    -fx-background-color: #f4f6f8;
+    -fx-background-color: -app-surface-subtle;
     -fx-border-color: transparent;
     -fx-padding: 6 8 6 8;
 }
 
 .cal-plan-item.plan-family-header:hover {
-    -fx-background-color: #faf5fc;
-    -fx-border-color: #9b59b6;
+    -fx-background-color: -app-tint-purple;
+    -fx-border-color: -app-purple;
 }
 
-/* NATIVE MARKDOWN VIEW */
+.cal-plan-item.plan-family-header:focused {
+    -fx-border-color: -app-purple;
+}
+
+.plan-family-title {
+    -fx-padding: 0 9 0 9;
+}
+
+.plan-family {
+    -fx-border-color: transparent transparent transparent -app-border;
+    -fx-border-width: 0 0 0 3;
+    -fx-padding: 2 0 4 8;
+}
+
+.planner-progress {
+    -fx-accent: -app-success;
+}
+
+/*
+ * ============================================================
+ * DIARY & NATIVE MARKDOWN VIEW
+ * ============================================================
+ */
+.diary-editor {
+    -fx-font-family: 'Georgia', 'Times New Roman', serif;
+    -fx-font-size: 14px;
+    -fx-line-spacing: 0.35em;
+}
+
 .md-view {
     -fx-padding: 4 2 4 2;
 }
 
+.md-text {
+    -fx-fill: -app-text;
+}
+
+.md-inline-code {
+    -fx-fill: -app-primary;
+}
+
 .md-blockquote {
-    -fx-border-color: transparent transparent transparent #dfe4e8;
+    -fx-border-color: transparent transparent transparent -app-border;
     -fx-border-width: 0 0 0 3;
     -fx-padding: 2 0 2 12;
 }
 
 .md-code-block {
-    -fx-background-color: #f4f6f8;
-    -fx-background-radius: 4;
-    -fx-border-color: #dfe4e8;
-    -fx-border-radius: 4;
+    -fx-background-color: -app-code-bg;
+    -fx-background-radius: 5;
+    -fx-border-color: -app-border;
+    -fx-border-radius: 5;
     -fx-padding: 8 10 8 10;
 }
 
@@ -874,58 +1129,56 @@
 }
 
 .md-table {
-    -fx-border-color: #dfe4e8;
+    -fx-border-color: -app-border;
     -fx-border-width: 1 0 0 1;
 }
 
 .md-table-header {
-    -fx-background-color: #f8f9fa;
-    -fx-border-color: #dfe4e8;
+    -fx-background-color: -app-surface-subtle;
+    -fx-border-color: -app-border;
     -fx-border-width: 0 1 1 0;
     -fx-padding: 5 8 5 8;
 }
 
 .md-table-cell {
-    -fx-border-color: #dfe4e8;
+    -fx-border-color: -app-border;
     -fx-border-width: 0 1 1 0;
     -fx-padding: 5 8 5 8;
 }
 
 .md-feed-entry {
     -fx-padding: 8 6 12 6;
-    -fx-border-color: transparent transparent #ecf0f1 transparent;
+    -fx-border-color: transparent transparent -app-border-subtle transparent;
     -fx-border-width: 0 0 1 0;
 }
 
 .md-date-link {
-    -fx-text-fill: #3498db;
+    -fx-text-fill: -app-primary;
     -fx-padding: 0;
 }
 
 .md-link {
-    -fx-text-fill: #3498db;
+    -fx-text-fill: -app-primary;
 }
 
-.cal-plan-item.plan-family-header:focused {
-    -fx-border-color: #9b59b6;
+/*
+ * ============================================================
+ * CHARTS (Legible in both Light & Dark themes)
+ * ============================================================
+ */
+.chart-plot-background {
+    -fx-background-color: -app-surface;
 }
 
-/* A parent that is not listed: its title alone, aligned with the header rows' text */
-.plan-family-title {
-    -fx-padding: 0 9 0 9;
+.chart-vertical-grid-lines,
+.chart-horizontal-grid-lines {
+    -fx-stroke: -app-border-subtle;
 }
 
-/* A parent and its subtasks in Needs a plan: heading, then their tiles */
-.plan-family {
-    -fx-border-color: transparent transparent transparent #d5dbe1;
-    -fx-border-width: 0 0 0 3;
-    -fx-padding: 2 0 4 8;
+.axis {
+    -fx-tick-label-fill: -app-muted;
 }
 
-.planner-progress {
-    -fx-accent: #27ae60;
-}
-
-.cal-task-line {
-    -fx-padding: 3 0 3 0;
+.axis-label {
+    -fx-text-fill: -app-text-secondary;
 }

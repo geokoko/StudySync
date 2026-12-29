@@ -1,0 +1,205 @@
+package com.studysync.presentation.ui;
+
+import atlantafx.base.theme.PrimerDark;
+import atlantafx.base.theme.PrimerLight;
+import javafx.application.Application;
+import javafx.application.ColorScheme;
+import javafx.application.Platform;
+import javafx.beans.property.ObjectProperty;
+import javafx.beans.property.ReadOnlyBooleanProperty;
+import javafx.beans.property.ReadOnlyBooleanWrapper;
+import javafx.beans.property.SimpleObjectProperty;
+import javafx.beans.value.ObservableValue;
+import javafx.scene.Parent;
+import javafx.scene.Scene;
+import javafx.scene.control.DialogPane;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
+
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * Coordinates Light, Dark, and OS-following System themes across the main and
+ * Profile windows using AtlantaFX Primer stylesheets plus StudySync's semantic
+ * CSS token classes ({@code .theme-light} / {@code .theme-dark}).
+ */
+@Component
+public class ThemeManager {
+
+    private static final Logger logger = LoggerFactory.getLogger(ThemeManager.class);
+
+    public static final String CLASS_LIGHT = "theme-light";
+    public static final String CLASS_DARK = "theme-dark";
+
+    private final UiPreferences preferences;
+    private final ObjectProperty<UiPreferences.ThemeMode> themeMode = new SimpleObjectProperty<>(UiPreferences.ThemeMode.SYSTEM);
+    private final ReadOnlyBooleanWrapper dark = new ReadOnlyBooleanWrapper(false);
+    private final List<WeakReference<Scene>> registeredScenes = new ArrayList<>();
+    private final ObservableValue<ColorScheme> systemColorScheme;
+    private boolean osListenerAttached;
+    private String lastAppliedUserAgentStylesheet;
+
+    @Autowired
+    public ThemeManager(UiPreferences preferences) {
+        this(preferences, null);
+    }
+
+    public ThemeManager(UiPreferences preferences, ObservableValue<ColorScheme> systemColorSchemeOverride) {
+        this.preferences = Objects.requireNonNull(preferences, "preferences");
+        this.systemColorScheme = systemColorSchemeOverride;
+        this.themeMode.set(preferences.getThemeMode());
+    }
+
+    public UiPreferences.ThemeMode getThemeMode() {
+        return themeMode.get();
+    }
+
+    public ObjectProperty<UiPreferences.ThemeMode> themeModeProperty() {
+        return themeMode;
+    }
+
+    public boolean isDark() {
+        return dark.get();
+    }
+
+    public ReadOnlyBooleanProperty darkProperty() {
+        return dark.getReadOnlyProperty();
+    }
+
+    /** Persists {@code mode} and immediately updates every registered scene. */
+    public void setThemeMode(UiPreferences.ThemeMode mode) {
+        UiPreferences.ThemeMode effective = mode != null ? mode : UiPreferences.ThemeMode.SYSTEM;
+        preferences.setThemeMode(effective);
+        themeMode.set(effective);
+        applyCurrentTheme();
+    }
+
+    /** Cycles {@code System -> Light -> Dark -> System}. */
+    public UiPreferences.ThemeMode cycleThemeMode() {
+        UiPreferences.ThemeMode next = getThemeMode().next();
+        setThemeMode(next);
+        return next;
+    }
+
+    /** Attaches {@code styles.css}, registers {@code scene} for live theme updates, and applies the current theme. */
+    public void registerScene(Scene scene) {
+        if (scene == null) {
+            return;
+        }
+        ensureOsListenerAttached();
+        String appStylesheet = getClass().getResource("/styles.css").toExternalForm();
+        if (!scene.getStylesheets().contains(appStylesheet)) {
+            scene.getStylesheets().add(appStylesheet);
+        }
+        boolean alreadyTracked = false;
+        for (Iterator<WeakReference<Scene>> it = registeredScenes.iterator(); it.hasNext(); ) {
+            Scene existing = it.next().get();
+            if (existing == null) {
+                it.remove();
+            } else if (existing == scene) {
+                alreadyTracked = true;
+            }
+        }
+        if (!alreadyTracked) {
+            registeredScenes.add(new WeakReference<>(scene));
+        }
+        applyCurrentTheme();
+    }
+
+    /** Applies StudySync's stylesheet and current theme class to an OS-level native dialog/alert. */
+    public void styleDialogPane(DialogPane pane) {
+        if (pane == null) {
+            return;
+        }
+        String appStylesheet = getClass().getResource("/styles.css").toExternalForm();
+        if (!pane.getStylesheets().contains(appStylesheet)) {
+            pane.getStylesheets().add(appStylesheet);
+        }
+        applyThemeClass(pane, isDark());
+    }
+
+    public void applyCurrentTheme() {
+        ensureOsListenerAttached();
+        boolean shouldBeDark = resolveDark(getThemeMode());
+        dark.set(shouldBeDark);
+
+        String uaStylesheet = shouldBeDark
+                ? new PrimerDark().getUserAgentStylesheet()
+                : new PrimerLight().getUserAgentStylesheet();
+        if (!Objects.equals(uaStylesheet, lastAppliedUserAgentStylesheet)) {
+            try {
+                Application.setUserAgentStylesheet(uaStylesheet);
+                lastAppliedUserAgentStylesheet = uaStylesheet;
+            } catch (Exception ex) {
+                logger.warn("Unable to apply AtlantaFX user-agent stylesheet; falling back to Modena", ex);
+                Application.setUserAgentStylesheet(Application.STYLESHEET_MODENA);
+                lastAppliedUserAgentStylesheet = Application.STYLESHEET_MODENA;
+            }
+        }
+
+        for (Iterator<WeakReference<Scene>> it = registeredScenes.iterator(); it.hasNext(); ) {
+            Scene scene = it.next().get();
+            if (scene == null) {
+                it.remove();
+                continue;
+            }
+            applyThemeClass(scene.getRoot(), shouldBeDark);
+        }
+    }
+
+    private void ensureOsListenerAttached() {
+        if (osListenerAttached) {
+            return;
+        }
+        ObservableValue<ColorScheme> source = systemColorScheme != null
+                ? systemColorScheme
+                : safePlatformColorScheme();
+        if (source != null) {
+            source.addListener((obs, oldScheme, newScheme) -> {
+                if (getThemeMode() == UiPreferences.ThemeMode.SYSTEM) {
+                    if (Platform.isFxApplicationThread()) {
+                        applyCurrentTheme();
+                    } else {
+                        Platform.runLater(this::applyCurrentTheme);
+                    }
+                }
+            });
+            osListenerAttached = true;
+        }
+    }
+
+    private boolean resolveDark(UiPreferences.ThemeMode mode) {
+        return switch (mode) {
+            case DARK -> true;
+            case LIGHT -> false;
+            case SYSTEM -> {
+                ObservableValue<ColorScheme> source = systemColorScheme != null
+                        ? systemColorScheme
+                        : safePlatformColorScheme();
+                yield source != null && source.getValue() == ColorScheme.DARK;
+            }
+        };
+    }
+
+    private static ObservableValue<ColorScheme> safePlatformColorScheme() {
+        try {
+            return Platform.getPreferences().colorSchemeProperty();
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    private static void applyThemeClass(Parent root, boolean isDark) {
+        if (root == null) {
+            return;
+        }
+        root.getStyleClass().removeAll(CLASS_LIGHT, CLASS_DARK);
+        root.getStyleClass().add(isDark ? CLASS_DARK : CLASS_LIGHT);
+    }
+}
