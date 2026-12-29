@@ -36,6 +36,9 @@ public class GoogleCredentialManager {
     private final GoogleDriveSettings settings;
     private final NetHttpTransport httpTransport;
     private final FileDataStoreFactory dataStoreFactory;
+    private volatile LocalServerReceiver activeReceiver;
+    private volatile Thread activeAuthThread;
+    private volatile boolean cancelRequested;
 
     public GoogleCredentialManager(GoogleDriveSettings settings) {
         this.settings = Objects.requireNonNull(settings, "settings");
@@ -65,10 +68,41 @@ public class GoogleCredentialManager {
         LocalServerReceiver receiver = new LocalServerReceiver.Builder()
             .setPort(settings.redirectPort())
             .build();
+        cancelRequested = false;
+        activeAuthThread = Thread.currentThread();
+        activeReceiver = receiver;
         try {
-            return new AuthorizationCodeInstalledApp(flow, receiver).authorize("user");
+            Credential credential = new AuthorizationCodeInstalledApp(flow, receiver).authorize("user");
+            if (cancelRequested) {
+                throw new IOException("Google sign-in cancelled");
+            }
+            return credential;
         } finally {
-            receiver.stop();
+            activeReceiver = null;
+            activeAuthThread = null;
+            Thread.interrupted(); // clear interrupt status before returning pooled thread
+            try {
+                receiver.stop();
+            } catch (IOException ignored) {
+                // receiver may already be stopped by cancelInteractiveAuthorization()
+            }
+        }
+    }
+
+    /** Stops an in-flight local OAuth callback server and interrupts the waiting thread. */
+    public void cancelInteractiveAuthorization() {
+        cancelRequested = true;
+        LocalServerReceiver receiver = activeReceiver;
+        if (receiver != null) {
+            try {
+                receiver.stop();
+            } catch (IOException e) {
+                logger.debug("Ignoring error while stopping OAuth callback receiver: {}", e.getMessage());
+            }
+        }
+        Thread authThread = activeAuthThread;
+        if (authThread != null) {
+            authThread.interrupt();
         }
     }
 

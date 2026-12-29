@@ -191,6 +191,12 @@ public class StudyService {
         if (description == null || description.trim().isEmpty()) {
             throw ValidationException.requiredFieldMissing("description");
         }
+        if (date == null) {
+            throw ValidationException.requiredFieldMissing("date");
+        }
+        if (date.isBefore(dateTimeService.getCurrentDate())) {
+            throw ValidationException.invalidDateRange(date.toString(), "today or a future date");
+        }
         StudyGoal goal = new StudyGoal(null, date, description, false, null, 0, false, 0, taskId);
         goal.setDoneCriteria(StudyGoal.criteriaFromLines(doneCriteriaLines, null));
         goal.save();
@@ -569,6 +575,25 @@ public class StudyService {
             }
         }
         taskService.updateTaskStatus(task, TaskStatus.COMPLETED);
+    }
+
+    /**
+     * Applies task-form edits and completes the task (resolving pending goals, subtasks,
+     * and any auto-completed parent) atomically in a single transaction.
+     */
+    public void updateAndCompleteTask(Task task, TaskUpdate updateWithoutCompletion,
+                                      PendingTaskGoals shown, PendingGoalChoice choice) {
+        if (shown == null || choice == null) {
+            throw ValidationException.requiredFieldMissing("pending goal choice");
+        }
+        if (!shown.date().equals(dateTimeService.getCurrentDate())) {
+            throw new ValidationException("The day changed since these goals were shown. Check the updated "
+                    + "list and confirm again.", ValidationException.INVALID_INPUT);
+        }
+        if (updateWithoutCompletion != null) {
+            taskService.updateTask(task, updateWithoutCompletion);
+        }
+        completeTask(task, shown, choice);
     }
 
     public boolean reopenDroppedGoal(String goalId, LocalDate plannedForDate) {

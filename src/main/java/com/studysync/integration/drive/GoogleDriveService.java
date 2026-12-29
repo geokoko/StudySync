@@ -154,6 +154,9 @@ public class GoogleDriveService {
         }
         try {
             Credential credential = credentialManager.authorizeInteractively();
+            if (credential == null) {
+                return false;
+            }
             this.activeCredential = credential;
             this.cachedAccountEmail = gateway.fetchAccountEmail(credential).orElse(null);
             logger.info("Authenticated StudySync user with Google account {}", cachedAccountEmail);
@@ -161,6 +164,13 @@ public class GoogleDriveService {
         } catch (IOException e) {
             logger.error("Google sign-in failed: {}", e.getMessage());
             return false;
+        }
+    }
+
+    /** Cancels an in-flight interactive Google OAuth sign-in without waiting for the sign-in lock. */
+    public void cancelSignIn() {
+        if (credentialManager != null) {
+            credentialManager.cancelInteractiveAuthorization();
         }
     }
 

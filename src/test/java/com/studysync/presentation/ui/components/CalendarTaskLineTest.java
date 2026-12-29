@@ -27,7 +27,11 @@ class CalendarTaskLineTest {
 
     @BeforeAll
     static void startJavaFx() throws Exception {
-        FutureTask<Void> ready = new FutureTask<>(() -> null);
+        FutureTask<Void> ready = new FutureTask<>(() -> {
+            Platform.setImplicitExit(false);
+            com.studysync.presentation.ui.ThemeManager.loadBundledFontsOnce();
+            return null;
+        });
         try {
             Platform.startup(ready);
         } catch (IllegalStateException alreadyStarted) {

@@ -92,6 +92,8 @@ public class StudySyncUI {
     private StackPane overlayLayer;
     private ModalManager modalManager;
     private ToastHost toastHost;
+    private AppNavigator appNavigator = AppNavigator.noOp();
+    private boolean suppressNextTabRefresh;
     private Button syncStatusBadge;
     private Button themeToggleButton;
     private HBox activeSessionPill;
@@ -177,18 +179,24 @@ public class StudySyncUI {
         overlayLayer = new StackPane();
         modalManager = new ModalManager(overlayLayer, mainLayout);
         toastHost = new ToastHost();
+        appNavigator = new AppNavigator(
+                this::openTaskInTasksTab,
+                this::openDateInPlannerTab,
+                this::openDateInDiaryTab,
+                this::notifyOpenProfile);
 
         Map<Tab, Supplier<RefreshablePanel>> factories = new LinkedHashMap<>();
 
         Tab calendarTab = registerTab(UiPreferences.TAB_CALENDAR, "Calendar View", "\u25A6");
         factories.put(calendarTab, () -> new CalendarViewPanel(this.studyService, this.taskService,
                 this.scoringService, this.dateTimeService, this.uiExecutor,
-                this.modalManager, this.toastHost, this.uiPreferences, false));
+                this.modalManager, this.toastHost, this.uiPreferences, this.appNavigator, false));
 
         Tab plannerTab = registerTab(UiPreferences.TAB_PLANNER, "Study Planner", "\u270E");
         factories.put(plannerTab, () -> new StudyPlannerPanel(this.studyService, this.dateTimeService,
                 this.taskService, this::showModal, this::closeModal,
-                this.modalManager, this.toastHost, this::refreshActiveSessionPill, false));
+                this.modalManager, this.toastHost, this::refreshActiveSessionPill,
+                this.uiPreferences, this.appNavigator, false));
 
         Tab reflectionTab = registerTab(UiPreferences.TAB_DIARY, "Reflection Diary", "\u2605");
         factories.put(reflectionTab, () -> new ReflectionDiaryPanel(this.studyService, this.dateTimeService,
@@ -196,12 +204,12 @@ public class StudySyncUI {
                     if (hostServices != null) {
                         hostServices.showDocument(url);
                     }
-                }, this.uiExecutor, this.modalManager, this.toastHost, false));
+                }, this.uiExecutor, this.modalManager, this.toastHost, this.appNavigator, false));
 
         Tab tasksTab = registerTab(UiPreferences.TAB_TASKS, "Tasks", "\u2611");
         factories.put(tasksTab, () -> new TaskManagementPanel(this.taskService, this.categoryService,
                 this.studyService, this.dateTimeService, hostServices, this::showModal, this::closeModal,
-                this.modalManager, this.toastHost, this.uiPreferences, false));
+                this.modalManager, this.toastHost, this.uiPreferences, this.appNavigator, false));
 
         panelFactories = factories;
 
@@ -216,6 +224,10 @@ public class StudySyncUI {
         tabPane.getSelectionModel().selectedItemProperty().addListener((obs, oldTab, newTab) -> {
             if (newTab != null) {
                 RefreshablePanel panel = ensureTabInitialized(newTab);
+                if (suppressNextTabRefresh) {
+                    suppressNextTabRefresh = false;
+                    return;
+                }
                 if (panel != null) {
                     panel.updateDisplay();
                 }
@@ -898,6 +910,72 @@ public class StudySyncUI {
         return true;
     }
 
+    AppNavigator getAppNavigator() {
+        return appNavigator;
+    }
+
+    private void openTaskInTasksTab(String taskId) {
+        Tab tasksTab = tabsById.get(UiPreferences.TAB_TASKS);
+        if (tasksTab == null || tabPane == null) {
+            return;
+        }
+        RefreshablePanel panel = ensureTabInitialized(tasksTab);
+        selectTabWithoutExtraRefresh(tasksTab);
+        if (panel instanceof TaskManagementPanel taskPanel) {
+            taskPanel.refreshData();
+            taskPanel.selectTaskById(taskId);
+        }
+    }
+
+    private void openDateInPlannerTab(java.time.LocalDate date) {
+        Tab plannerTab = tabsById.get(UiPreferences.TAB_PLANNER);
+        if (plannerTab == null || tabPane == null) {
+            return;
+        }
+        RefreshablePanel panel = ensureTabInitialized(plannerTab);
+        selectTabWithoutExtraRefresh(plannerTab);
+        if (panel instanceof StudyPlannerPanel plannerPanel) {
+            plannerPanel.openDate(date);
+        }
+    }
+
+    private void openDateInDiaryTab(java.time.LocalDate date) {
+        Tab diaryTab = tabsById.get(UiPreferences.TAB_DIARY);
+        if (diaryTab == null || tabPane == null) {
+            return;
+        }
+        RefreshablePanel panel = ensureTabInitialized(diaryTab);
+        selectTabWithoutExtraRefresh(diaryTab);
+        if (panel instanceof ReflectionDiaryPanel diaryPanel) {
+            diaryPanel.openDate(date);
+        }
+    }
+
+    private void selectTabWithoutExtraRefresh(Tab targetTab) {
+        if (tabPane.getSelectionModel().getSelectedItem() == targetTab) {
+            return;
+        }
+        suppressNextTabRefresh = true;
+        try {
+            tabPane.getSelectionModel().select(targetTab);
+        } finally {
+            suppressNextTabRefresh = false;
+        }
+    }
+
+    private void notifyOpenProfile() {
+        Runnable refresh = () -> {
+            if (profileStage != null && profileStage.isShowing() && profilePanel != null) {
+                profilePanel.updateDisplay();
+            }
+        };
+        if (Platform.isFxApplicationThread()) {
+            refresh.run();
+        } else {
+            Platform.runLater(refresh);
+        }
+    }
+
     private void showProfileWindow() {
         if (profileStage != null && profileStage.isShowing()) {
             profileStage.toFront();
@@ -915,7 +993,7 @@ public class StudySyncUI {
 
         profilePanel = new ProfileViewPanel(
                 studyService, dateTimeService, scoringService, googleDriveService,
-                uiExecutor, themeManager, toastHost);
+                uiExecutor, themeManager, toastHost, appNavigator);
 
         Scene profileScene = new Scene(profilePanel, 1000, 700);
         themeManager.registerScene(profileScene);

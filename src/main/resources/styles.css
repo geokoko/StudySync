@@ -9,7 +9,7 @@
  */
 .root,
 .theme-light {
-    -fx-font-family: 'Roboto', 'Noto Emoji', 'System';
+    -fx-font-family: 'Roboto';
 
     /* Canvas & surfaces */
     -app-bg: #f6f8fa;
@@ -1092,7 +1092,7 @@
  * ============================================================
  */
 .diary-editor {
-    -fx-font-family: 'Georgia', 'Times New Roman', serif;
+    -fx-font-family: 'Georgia';
     -fx-font-size: 14px;
     -fx-line-spacing: 0.35em;
 }
@@ -1181,4 +1181,19 @@
 
 .axis-label {
     -fx-text-fill: -app-text-secondary;
+}
+
+.filter-pill {
+    -fx-background-color: -app-surface;
+    -fx-text-fill: -app-text;
+    -fx-border-color: -app-border;
+    -fx-border-radius: 14;
+    -fx-background-radius: 14;
+    -fx-padding: 4 12;
+}
+
+.filter-pill:selected {
+    -fx-background-color: -app-primary;
+    -fx-text-fill: #ffffff;
+    -fx-border-color: -app-primary;
 }

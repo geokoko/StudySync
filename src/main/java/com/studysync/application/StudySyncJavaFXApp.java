@@ -3,18 +3,17 @@ package com.studysync.application;
 import com.studysync.StudySyncApplication;
 import com.studysync.integration.drive.GoogleDriveService;
 import com.studysync.presentation.ui.StudySyncUI;
+import com.studysync.presentation.ui.ThemeManager;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.scene.control.Alert;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
-import javafx.scene.text.Font;
 import javafx.stage.Stage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ConfigurableApplicationContext;
 
-import java.io.InputStream;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -35,32 +34,7 @@ public class StudySyncJavaFXApp extends Application {
     public void init() {
         logger.info("Initializing JavaFX application with Spring integration");
         this.springContext = StudySyncApplication.getSpringContext();
-        loadCustomFonts();
-    }
-
-    private void loadCustomFonts() {
-        String[] fontPaths = {
-                "/fonts/Roboto-Regular.ttf",
-                "/fonts/Roboto-Bold.ttf",
-                "/fonts/NotoEmoji-Regular.ttf"
-        };
-
-        for (String fontPath : fontPaths) {
-            try (InputStream fontStream = getClass().getResourceAsStream(fontPath)) {
-                if (fontStream != null) {
-                    Font loadedFont = Font.loadFont(fontStream, 12);
-                    if (loadedFont != null) {
-                        logger.info("Loaded font: {} ({})", loadedFont.getName(), fontPath);
-                    } else {
-                        logger.warn("Failed to load font from: {}", fontPath);
-                    }
-                } else {
-                    logger.warn("Font resource not found: {}", fontPath);
-                }
-            } catch (Exception e) {
-                logger.warn("Error loading font {}: {}", fontPath, e.getMessage());
-            }
-        }
+        ThemeManager.loadBundledFontsOnce();
     }
 
     @Override

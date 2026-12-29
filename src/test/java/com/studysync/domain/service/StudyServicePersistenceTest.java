@@ -743,8 +743,52 @@ class StudyServicePersistenceTest {
     }
 
     @Test
+    void addStudyGoalRejectsPastAndNullDates() {
+        assertThrows(ValidationException.class, () ->
+                studyService.addStudyGoal("Backdated", LocalDate.of(2026, 3, 27), null));
+        assertThrows(ValidationException.class, () ->
+                studyService.addStudyGoal("Missing date", null, null));
+    }
+
+    @Test
+    void updateAndCompleteTaskUpdatesFieldsAndResolvesPendingGoalsInOneTransaction() {
+        LocalDate today = LocalDate.of(2026, 3, 28);
+        Task task = new Task("task-edit-complete", "Original title", "", "Study",
+                new TaskPriority(2), today.plusDays(2), TaskStatus.OPEN, 0);
+        task.save();
+        studyService.addStudyGoal("Finish today", today, task.getId());
+        studyService.addStudyGoal("Extra tomorrow", today.plusDays(1), task.getId());
+
+        StudyService.PendingTaskGoals preview = studyService.previewPendingGoalsForCompletion(task);
+        TaskUpdate editWithoutStatus = new TaskUpdate("Renamed title", "Updated desc", null,
+                new TaskPriority(4), today.plusDays(2), null, null, null, null, "All done",
+                null, null, "Final notes", null, null);
+
+        // Stale preview from an earlier day refuses both the field update and completion atomically.
+        StudyService.PendingTaskGoals stalePreview = new StudyService.PendingTaskGoals(
+                today.minusDays(1), null, preview.today(), preview.later());
+        assertThrows(ValidationException.class, () -> studyService.updateAndCompleteTask(
+                task, editWithoutStatus, stalePreview, StudyService.PendingGoalChoice.MARK_TODAY_DONE));
+        assertEquals("Original title", Task.findById(task.getId()).orElseThrow().getTitle());
+        assertEquals(TaskStatus.IN_PROGRESS, Task.findById(task.getId()).orElseThrow().getStatus());
+
+        // Fresh preview updates fields, marks today's goal done, drops later goal, and completes the task.
+        studyService.updateAndCompleteTask(
+                task, editWithoutStatus, preview, StudyService.PendingGoalChoice.MARK_TODAY_DONE);
+
+        Task stored = Task.findById(task.getId()).orElseThrow();
+        assertEquals("Renamed title", stored.getTitle());
+        assertEquals("Final notes", stored.getNotes());
+        assertEquals(TaskStatus.COMPLETED, stored.getStatus());
+        List<StudyGoal> goals = StudyGoal.findByTaskId(task.getId());
+        assertEquals(2, goals.size());
+        assertTrue(goals.stream().filter(g -> g.getDate().equals(today)).findFirst().orElseThrow().isAchieved());
+        assertTrue(goals.stream().filter(g -> g.getDate().equals(today.plusDays(1))).findFirst().orElseThrow().isDroppedAttempt());
+    }
+
+    @Test
     void taskGoalDetailsCanBeEditedAndRetriedForChosenDate() {
-        studyService.addStudyGoal("Read chapter", LocalDate.of(2026, 3, 27), "task-1");
+        studyService.addStudyGoal("Read chapter", LocalDate.of(2026, 3, 28), "task-1");
 
         StudyGoal pending = StudyGoal.findByTaskId("task-1").getFirst();
         assertTrue(studyService.updateStudyGoalDetails(

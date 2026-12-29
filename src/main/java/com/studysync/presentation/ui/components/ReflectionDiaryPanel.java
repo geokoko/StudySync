@@ -3,6 +3,7 @@ package com.studysync.presentation.ui.components;
 import com.studysync.domain.entity.DailyReflection;
 import com.studysync.domain.service.DateTimeService;
 import com.studysync.domain.service.StudyService;
+import com.studysync.presentation.ui.AppNavigator;
 import com.studysync.presentation.ui.ModalManager;
 import com.studysync.presentation.ui.ToastHost;
 import com.studysync.presentation.ui.UiExecutor;
@@ -28,10 +29,6 @@ import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ToggleGroup;
-import javafx.scene.input.KeyCode;
-import javafx.scene.input.KeyCodeCombination;
-import javafx.scene.input.KeyCombination;
-import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -47,7 +44,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
-import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
@@ -74,8 +70,6 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
             DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy");
     private static final DateTimeFormatter LIST_FORMAT =
             DateTimeFormatter.ofPattern("EEE, d MMM yyyy");
-    private static final DateTimeFormatter SAVED_AT_FORMAT =
-            DateTimeFormatter.ofPattern("HH:mm");
     /** Column counts offered by the "Table" button. */
     private static final int[] TABLE_COLUMNS = {2, 3, 4, 5, 6};
 
@@ -85,6 +79,7 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
     private final Executor backgroundExecutor;
     private final ModalManager modalManager;
     private final ToastHost toastHost;
+    private final AppNavigator appNavigator;
 
     private final ObservableList<DailyReflection> entries = FXCollections.observableArrayList();
     private final FilteredList<DailyReflection> matches = new FilteredList<>(entries);
@@ -95,47 +90,59 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
     private final Label entryCount = new Label();
     private final DatePicker datePicker = new DatePicker();
     private final Label dateHeader = new Label();
-    private final TextArea editor = new TextArea();
-    private final Label wordCount = new Label();
-    private final Label status = new Label();
+    private final ReflectionEditor reflectionEditor;
+    private final TextArea editor;
+    private final Label wordCount;
+    private final Label status;
     private final ToggleButton writeToggle = new ToggleButton("Write");
     private final ToggleButton readToggle = new ToggleButton("Read");
-    private final PauseTransition autosave = new PauseTransition(Duration.seconds(1.5));
     private final PauseTransition searchDebounce = new PauseTransition(Duration.millis(150));
 
     private LocalDate openDate;
-    /** Text currently persisted for {@link #openDate}; the editor is dirty when it differs. */
-    private String savedText = "";
-    /** Set while the editor is being populated, so that doesn't count as typing. */
-    private boolean populating;
     /** Bumped on every async reload; stale background loads compare against it on the FX thread. */
     private int reloadGeneration;
 
     public ReflectionDiaryPanel(StudyService studyService, DateTimeService dateTimeService) {
-        this(studyService, dateTimeService, null, UiExecutor.shared(), null, null, true);
+        this(studyService, dateTimeService, null, UiExecutor.shared(), null, null, AppNavigator.noOp(), true);
     }
 
     ReflectionDiaryPanel(StudyService studyService, DateTimeService dateTimeService,
                          Consumer<String> onOpenLink, Executor backgroundExecutor,
                          boolean loadImmediately) {
-        this(studyService, dateTimeService, onOpenLink, backgroundExecutor, null, null, loadImmediately);
+        this(studyService, dateTimeService, onOpenLink, backgroundExecutor, null, null, AppNavigator.noOp(), loadImmediately);
     }
 
     public ReflectionDiaryPanel(StudyService studyService, DateTimeService dateTimeService,
                                 Consumer<String> onOpenLink, Executor backgroundExecutor) {
-        this(studyService, dateTimeService, onOpenLink, backgroundExecutor, null, null, false);
+        this(studyService, dateTimeService, onOpenLink, backgroundExecutor, null, null, AppNavigator.noOp(), false);
     }
 
     public ReflectionDiaryPanel(StudyService studyService, DateTimeService dateTimeService,
                                 Consumer<String> onOpenLink, Executor backgroundExecutor,
                                 ModalManager modalManager, ToastHost toastHost, boolean loadImmediately) {
+        this(studyService, dateTimeService, onOpenLink, backgroundExecutor, modalManager, toastHost,
+                AppNavigator.noOp(), loadImmediately);
+    }
+
+    public ReflectionDiaryPanel(StudyService studyService, DateTimeService dateTimeService,
+                                Consumer<String> onOpenLink, Executor backgroundExecutor,
+                                ModalManager modalManager, ToastHost toastHost,
+                                AppNavigator appNavigator, boolean loadImmediately) {
         this.studyService = studyService;
         this.dateTimeService = dateTimeService;
         this.onOpenLink = onOpenLink;
         this.backgroundExecutor = backgroundExecutor != null ? backgroundExecutor : UiExecutor.shared();
         this.modalManager = modalManager;
         this.toastHost = toastHost;
+        this.appNavigator = appNavigator != null ? appNavigator : AppNavigator.noOp();
         this.openDate = dateTimeService.getCurrentDate();
+        this.reflectionEditor = new ReflectionEditor(studyService, () -> {
+            reloadEntriesAsync();
+            this.appNavigator.notifyDataChanged();
+        });
+        this.editor = reflectionEditor.getTextArea();
+        this.wordCount = reflectionEditor.getWordCountLabel();
+        this.status = reflectionEditor.getStatusLabel();
 
         getStyleClass().addAll("tab-content-area", "panel-bg-warm");
         setPadding(new Insets(20));
@@ -143,7 +150,6 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
         setCenter(buildEditor());
         BorderPane.setMargin(getCenter(), new Insets(0, 0, 0, 20));
 
-        autosave.setOnFinished(e -> flush());
         searchDebounce.setOnFinished(e -> applyFilter(searchField.getText()));
         dateTimeService.addDateChangeListener(this::onDateChanged);
 
@@ -260,24 +266,6 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
         editor.setPromptText("How did today go? What went well, what got in the way, what did you learn, "
                 + "and what would you do differently tomorrow? Markdown works here: **bold**, # headings, "
                 + "lists, and tables (the Table button drops one in). Read shows it rendered.");
-        editor.setWrapText(true);
-        editor.getStyleClass().add("diary-editor");
-        editor.textProperty().addListener((obs, old, text) -> {
-            updateWordCount(text);
-            if (populating) return;
-            status.setText("Unsaved…");
-            TaskStyleUtils.textColor(status, TaskStyleUtils.COLOR_ORANGE);
-            autosave.playFromStart();
-        });
-        editor.focusedProperty().addListener((obs, was, focused) -> {
-            if (!focused) flush();
-        });
-        editor.addEventFilter(KeyEvent.KEY_PRESSED, e -> {
-            if (new KeyCodeCombination(KeyCode.S, KeyCombination.SHORTCUT_DOWN).match(e)) {
-                flush();
-                e.consume();
-            }
-        });
 
         feedPlaceholder.setWrapText(true);
         TaskStyleUtils.fontItalic(feedPlaceholder, 13);
@@ -292,10 +280,6 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
         StackPane body = new StackPane(editor, feedList);
         VBox.setVgrow(body, Priority.ALWAYS);
 
-        TaskStyleUtils.fontNormal(wordCount, 11);
-        TaskStyleUtils.textColor(wordCount, TaskStyleUtils.COLOR_MUTED);
-        TaskStyleUtils.fontNormal(status, 11);
-
         Region footSpacer = new Region();
         HBox.setHgrow(footSpacer, Priority.ALWAYS);
         HBox footer = new HBox(10, wordCount, footSpacer, status);
@@ -306,6 +290,15 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
     }
 
     // ── Behaviour ───────────────────────────────────────────────
+
+    /** Deep-link entry point from {@link AppNavigator}: opens {@code date} in Write mode. */
+    public void openDate(LocalDate date) {
+        if (date == null) {
+            return;
+        }
+        reloadEntriesAsync();
+        goTo(date);
+    }
 
     /** Navigating to a specific day means writing in it — reading is the thread. */
     private void goTo(LocalDate date) {
@@ -319,54 +312,22 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
      * A failed save aborts the move, so the unsaved text stays on screen.
      */
     private void open(LocalDate date) {
-        if (!flush()) {
+        if (!reflectionEditor.openDate(date)) {
             datePicker.setValue(openDate);
             syncSelection();
             return;
         }
         openDate = date;
-
-        String text = studyService.getDailyReflectionForDate(date)
-                .map(DailyReflection::getReflectionText)
-                .orElse("");
-        savedText = text == null ? "" : text;
-
-        populating = true;
-        editor.setText(savedText);
-        populating = false;
-
         dateHeader.setText(describe(date));
         datePicker.setValue(date);
-        updateWordCount(savedText);
-        status.setText("");
         syncSelection();
     }
 
     /**
      * Persists the editor's text when it differs from what is stored.
-     *
-     * @return {@code false} when the write failed — the caller must not move
-     *         off this day or act on the stored entries, the editor still
-     *         holds the only copy of the text
      */
     private boolean flush() {
-        autosave.stop();
-        if (openDate == null) return true;
-
-        String text = editor.getText() == null ? "" : editor.getText();
-        if (text.equals(savedText)) return true;
-
-        try {
-            studyService.saveReflectionText(openDate, text);
-            savedText = text;
-            report(text.isBlank() ? "Entry deleted" : "Saved " + LocalTime.now().format(SAVED_AT_FORMAT),
-                    TaskStyleUtils.COLOR_SUCCESS);
-            reloadEntriesAsync();
-            return true;
-        } catch (Exception ex) {
-            report("Not saved, text kept here: " + ex.getMessage(), TaskStyleUtils.COLOR_DANGER);
-            return false;
-        }
+        return reflectionEditor.flush();
     }
 
     private void reloadEntriesAsync() {
@@ -407,6 +368,23 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
         editor.setVisible(!reading);
         editor.setManaged(!reading);
         wordCount.setVisible(!reading);
+        if (reading) {
+            scrollFeedToOpenDate();
+        }
+    }
+
+    private void scrollFeedToOpenDate() {
+        if (openDate == null) {
+            return;
+        }
+        for (int i = 0; i < matches.size(); i++) {
+            if (openDate.equals(matches.get(i).getDate())) {
+                feedList.getSelectionModel().select(i);
+                feedList.scrollTo(i);
+                return;
+            }
+        }
+        feedList.getSelectionModel().clearSelection();
     }
 
     private void updateFeedPlaceholder() {
@@ -583,8 +561,7 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
     }
 
     private void report(String message, String color) {
-        status.setText(message);
-        TaskStyleUtils.textColor(status, color);
+        reflectionEditor.report(message, color);
     }
 
     private void applyFilter(String query) {
@@ -609,11 +586,6 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
         entryList.getSelectionModel().clearSelection();
     }
 
-    private void updateWordCount(String text) {
-        int words = (text == null || text.isBlank()) ? 0 : text.trim().split("\\s+").length;
-        wordCount.setText(words == 1 ? "1 word" : words + " words");
-    }
-
     private String describe(LocalDate date) {
         return date.format(HEADER_FORMAT) + relativeSuffix(date);
     }
@@ -635,7 +607,7 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
     @Override
     public void updateDisplay() {
         reloadEntriesAsync();
-        if (editor.getText() != null && editor.getText().trim().equals(savedText.trim())) {
+        if (!reflectionEditor.isDirty()) {
             open(openDate);
         }
     }

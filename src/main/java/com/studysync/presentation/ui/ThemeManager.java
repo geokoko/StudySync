@@ -13,16 +13,19 @@ import javafx.beans.value.ObservableValue;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.control.DialogPane;
+import javafx.scene.text.Font;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.io.InputStream;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Coordinates Light, Dark, and OS-following System themes across the main and
@@ -36,6 +39,35 @@ public class ThemeManager {
 
     public static final String CLASS_LIGHT = "theme-light";
     public static final String CLASS_DARK = "theme-dark";
+    private static final String[] BUNDLED_FONTS = {
+            "/fonts/Roboto-Regular.ttf",
+            "/fonts/Roboto-Bold.ttf",
+            "/fonts/NotoEmoji-Regular.ttf"
+    };
+    private static final AtomicBoolean FONTS_LOADED = new AtomicBoolean(false);
+
+    /** Loads the bundled Roboto and Noto Emoji fonts into JavaFX exactly once per JVM. */
+    public static void loadBundledFontsOnce() {
+        if (!FONTS_LOADED.compareAndSet(false, true)) {
+            return;
+        }
+        for (String fontPath : BUNDLED_FONTS) {
+            try (InputStream fontStream = ThemeManager.class.getResourceAsStream(fontPath)) {
+                if (fontStream != null) {
+                    Font loadedFont = Font.loadFont(fontStream, 12);
+                    if (loadedFont != null) {
+                        logger.info("Loaded font: {} ({})", loadedFont.getName(), fontPath);
+                    } else {
+                        logger.warn("Failed to load font from: {}", fontPath);
+                    }
+                } else {
+                    logger.warn("Font resource not found: {}", fontPath);
+                }
+            } catch (Exception e) {
+                logger.warn("Error loading font {}: {}", fontPath, e.getMessage());
+            }
+        }
+    }
 
     private final UiPreferences preferences;
     private final ObjectProperty<UiPreferences.ThemeMode> themeMode = new SimpleObjectProperty<>(UiPreferences.ThemeMode.SYSTEM);
@@ -92,6 +124,7 @@ public class ThemeManager {
         if (scene == null) {
             return;
         }
+        loadBundledFontsOnce();
         ensureOsListenerAttached();
         String appStylesheet = getClass().getResource("/styles.css").toExternalForm();
         if (!scene.getStylesheets().contains(appStylesheet)) {

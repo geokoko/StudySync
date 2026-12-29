@@ -8,6 +8,7 @@ import com.studysync.domain.service.ScoringService;
 import com.studysync.domain.entity.StudySession;
 import com.studysync.domain.entity.StudyGoal;
 import com.studysync.integration.drive.GoogleDriveService;
+import com.studysync.presentation.ui.AppNavigator;
 import com.studysync.presentation.ui.ThemeManager;
 import com.studysync.presentation.ui.ToastHost;
 import com.studysync.presentation.ui.UiExecutor;
@@ -44,9 +45,11 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
     private final Executor backgroundExecutor;
     private final ThemeManager themeManager;
     private final ToastHost toastHost;
+    private final AppNavigator appNavigator;
     private volatile GoogleDriveService.SyncStatus lastKnownSyncStatus = GoogleDriveService.SyncStatus.UNKNOWN;
     private int analyticsLoadGeneration;
     private int driveCheckGeneration;
+    private int signInGeneration;
     private List<StudyGoal> cachedGoalHistory = List.of();
     
     // UI Components for dynamic updates
@@ -65,6 +68,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
     private Label driveHintLabel;
     private Label driveActionStatusLabel;
     private Button driveSignInButton;
+    private Button driveCancelSignInButton;
     private Button driveSignOutButton;
     private Button driveSyncButton;
     private Button driveDownloadButton;
@@ -84,6 +88,14 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
     public ProfileViewPanel(StudyService studyService, DateTimeService dateTimeService,
                            ScoringService scoringService, GoogleDriveService googleDriveService,
                            Executor backgroundExecutor, ThemeManager themeManager, ToastHost toastHost) {
+        this(studyService, dateTimeService, scoringService, googleDriveService,
+                backgroundExecutor, themeManager, toastHost, AppNavigator.noOp());
+    }
+
+    public ProfileViewPanel(StudyService studyService, DateTimeService dateTimeService,
+                           ScoringService scoringService, GoogleDriveService googleDriveService,
+                           Executor backgroundExecutor, ThemeManager themeManager, ToastHost toastHost,
+                           AppNavigator appNavigator) {
         this.studyService = studyService;
         this.dateTimeService = dateTimeService;
         this.scoringService = scoringService;
@@ -91,6 +103,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         this.backgroundExecutor = backgroundExecutor != null ? backgroundExecutor : UiExecutor.shared();
         this.themeManager = themeManager;
         this.toastHost = toastHost;
+        this.appNavigator = appNavigator != null ? appNavigator : AppNavigator.noOp();
         
         // Create main content container
         VBox mainContent = new VBox(20);
@@ -208,12 +221,13 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         driveSignInButton = new Button("Sign in with Google");
         driveSignInButton.setGraphic(TaskStyleUtils.iconLabel("\u2192", 14));
         driveSignInButton.getStyleClass().add("btn-google");
-        driveSignInButton.setOnAction(e -> runDriveAction(
-            "Opening Google sign-in…",
-            () -> googleDriveService.signInWithGoogle(),
-            "Signed in successfully. Use the Drive controls below to upload or stage a download.",
-            "Unable to sign in with Google. Please try again."
-        ));
+        driveSignInButton.setOnAction(e -> beginGoogleSignIn());
+
+        driveCancelSignInButton = new Button("Cancel sign-in");
+        driveCancelSignInButton.getStyleClass().add("btn-cancel");
+        driveCancelSignInButton.setVisible(false);
+        driveCancelSignInButton.setManaged(false);
+        driveCancelSignInButton.setOnAction(e -> cancelGoogleSignIn());
         
         driveSignOutButton = new Button("Sign out");
         driveSignOutButton.setGraphic(TaskStyleUtils.iconLabel("\u2716", 14));
@@ -253,7 +267,8 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
             "Save failed. Check logs for details."
         ));
 
-        HBox buttonRow = new HBox(12, driveSignInButton, driveSignOutButton, driveSyncButton, driveDownloadButton, saveLocallyButton);
+        FlowPane buttonRow = new FlowPane(12, 8, driveSignInButton, driveCancelSignInButton,
+                driveSignOutButton, driveSyncButton, driveDownloadButton, saveLocallyButton);
         buttonRow.setAlignment(Pos.CENTER_LEFT);
         
         section.getChildren().addAll(title, driveStatusLabel, driveHintLabel, buttonRow, driveActionStatusLabel);
@@ -348,6 +363,53 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         }
     }
     
+    private void beginGoogleSignIn() {
+        int generation = ++signInGeneration;
+        setDriveButtonsDisabled(true);
+        driveCancelSignInButton.setVisible(true);
+        driveCancelSignInButton.setManaged(true);
+        driveCancelSignInButton.setDisable(false);
+        driveActionStatusLabel.setText("Opening Google sign-in in your browser…");
+        CompletableFuture.supplyAsync(() -> googleDriveService.signInWithGoogle(), backgroundExecutor)
+                .whenComplete((result, error) -> Platform.runLater(() -> {
+                    if (generation != signInGeneration) {
+                        return;
+                    }
+                    driveCancelSignInButton.setVisible(false);
+                    driveCancelSignInButton.setManaged(false);
+                    setDriveButtonsDisabled(false);
+                    if (error != null || !Boolean.TRUE.equals(result)) {
+                        if (error != null) {
+                            logger.warn("Google Drive sign-in failed", error);
+                        }
+                        String msg = "Unable to sign in with Google. Please try again.";
+                        driveActionStatusLabel.setText(msg);
+                        if (toastHost != null) {
+                            toastHost.error(msg);
+                        }
+                    } else {
+                        String msg = "Signed in successfully. Use the Drive controls below to upload or stage a download.";
+                        driveActionStatusLabel.setText(msg);
+                        if (toastHost != null) {
+                            toastHost.success(msg);
+                        }
+                    }
+                    refreshDriveSyncState();
+                }));
+    }
+
+    private void cancelGoogleSignIn() {
+        signInGeneration++;
+        driveCancelSignInButton.setVisible(false);
+        driveCancelSignInButton.setManaged(false);
+        if (googleDriveService != null) {
+            googleDriveService.cancelSignIn();
+        }
+        setDriveButtonsDisabled(false);
+        driveActionStatusLabel.setText("Google sign-in cancelled.");
+        refreshDriveSyncState();
+    }
+
     private void runDriveAction(String pendingMessage, java.util.function.Supplier<Boolean> action,
                                 String successMessage, String failureMessage) {
         setDriveButtonsDisabled(true);
@@ -603,6 +665,13 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         TaskStyleUtils.textColor(attemptLabel, goalHistoryColor(goal));
         
         detailsBox.getChildren().addAll(dateLabel, attemptLabel);
+        if (goal.getTaskId() != null && !goal.getTaskId().isBlank() && appNavigator != AppNavigator.noOp()) {
+            Hyperlink openTaskLink = new Hyperlink("Open task");
+            openTaskLink.setPadding(Insets.EMPTY);
+            TaskStyleUtils.fontSemiBold(openTaskLink, detailed ? 11 : 10);
+            openTaskLink.setOnAction(e -> appNavigator.openTask(goal.getTaskId()));
+            detailsBox.getChildren().add(openTaskLink);
+        }
         textContainer.getChildren().addAll(descLabel, detailsBox);
         
         item.getChildren().addAll(statusIcon, textContainer);
@@ -940,10 +1009,13 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         for (int i = 13; i >= 0; i--) {
             LocalDate date = dateTimeService.getCurrentDate().minusDays(i);
             List<StudySession> sessions = sessionsMap.getOrDefault(date, List.of());
-            
-            double avgFocus = sessions.isEmpty() ? 0 : 
-                sessions.stream().mapToInt(StudySession::getFocusLevel).average().orElse(0);
-            
+            if (sessions.isEmpty()) {
+                continue;
+            }
+            double avgFocus = sessions.stream().mapToInt(StudySession::getFocusLevel).average().orElse(0);
+            if (avgFocus <= 0) {
+                continue;
+            }
             String dateStr = date.format(DateTimeFormatter.ofPattern("MM/dd"));
             series.getData().add(new XYChart.Data<>(dateStr, avgFocus));
         }
