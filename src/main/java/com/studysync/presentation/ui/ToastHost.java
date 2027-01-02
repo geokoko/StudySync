@@ -95,6 +95,7 @@ public class ToastHost extends VBox {
 
         Button close = new Button("\u2715");
         close.setAccessibleText("Dismiss notification");
+        close.setFocusTraversable(false);
         close.getStyleClass().add("toast-close");
 
         HBox pill = new HBox(10, icon, text, close);

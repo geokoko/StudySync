@@ -1,8 +1,10 @@
 package com.studysync.presentation.ui;
 
+import com.studysync.application.StudySyncJavaFXApp;
 import com.studysync.domain.entity.StudyGoal;
 import com.studysync.domain.entity.StudySession;
 import com.studysync.domain.entity.Task;
+import com.studysync.domain.valueobject.TaskPriority;
 import com.studysync.domain.service.CategoryService;
 import com.studysync.domain.service.DateTimeService;
 import com.studysync.domain.service.ScoreBreakdown;
@@ -18,6 +20,7 @@ import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.DialogPane;
 import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
 import javafx.scene.control.TextArea;
@@ -40,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -52,9 +56,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -286,6 +294,184 @@ class PhaseTwoShellLifecycleTest {
             if (profileStageHolder[0] != null) {
                 onFx(profileStageHolder[0]::close);
             }
+            if (stageHolder[0] != null) {
+                onFx(stageHolder[0]::close);
+            }
+        }
+    }
+
+    @Test
+    void headerSessionTimerRunsZeroDbQueriesAfterBindAndExternalDeleteClearsActiveSession() throws Exception {
+        Task linkedTask = new Task("t-link", "Distributed Systems", "", "CS", new TaskPriority(2), null, null, 0);
+        StudyGoal linkedGoal = new StudyGoal("g-link", TODAY, "Read Raft paper", false, null, 0, false, 0, linkedTask.getId());
+        StudySession activeSession = new StudySession();
+        activeSession.setId("sess-cached");
+        activeSession.setDate(TODAY);
+        activeSession.setStartTime(LocalDateTime.now().minusMinutes(5));
+        activeSession.setActive(true);
+        activeSession.setTaskId(linkedTask.getId());
+        activeSession.setGoalId(linkedGoal.getId());
+        when(studyService.getActiveSession()).thenReturn(Optional.of(activeSession));
+
+        StudySyncUI ui = new StudySyncUI(taskService, categoryService, studyService,
+                dateTimeService, scoringService, driveService, UiExecutor.direct());
+        Stage[] stageHolder = new Stage[1];
+        try {
+            onFx(() -> {
+                try (var goals = mockStatic(StudyGoal.class); var tasks = mockStatic(Task.class)) {
+                    goals.when(StudyGoal::findDelayedAndNotReplanned).thenReturn(List.of());
+                    goals.when(() -> StudyGoal.findById(linkedGoal.getId())).thenReturn(Optional.of(linkedGoal));
+                    tasks.when(() -> Task.findById(linkedTask.getId())).thenReturn(Optional.of(linkedTask));
+
+                    stageHolder[0] = new Stage();
+                    ui.start(stageHolder[0], null);
+
+                    // Initial bind resolves link summary once; repeated 1s timer ticks execute ZERO DB queries.
+                    for (int i = 0; i < 10; i++) {
+                        ReflectionTestUtils.invokeMethod(ui, "updateHeaderSessionText");
+                    }
+                    goals.verify(() -> StudyGoal.findById(linkedGoal.getId()), times(1));
+                    tasks.verify(() -> Task.findById(linkedTask.getId()), times(1));
+
+                    // Jump to Planner so Planner also tracks currentSession
+                    Button jumpBtn = (Button) ReflectionTestUtils.getField(ui, "activeSessionJumpBtn");
+                    jumpBtn.fire();
+                    TabPane tabPane = (TabPane) ReflectionTestUtils.getField(ui, "tabPane");
+                    StudyPlannerPanel planner = (StudyPlannerPanel) ((Map<?, ?>) ReflectionTestUtils.getField(ui, "panelMap"))
+                            .get(tabPane.getSelectionModel().getSelectedItem());
+                    assertTrue(planner.hasActiveSession());
+
+                    // Simulate Calendar deleting the running session
+                    when(studyService.getActiveSession()).thenReturn(Optional.empty());
+                    ui.getAppNavigator().notifySessionDeleted(activeSession.getId());
+
+                    assertFalse(planner.hasActiveSession(),
+                            "Deleting active session externally must reset Planner's currentSession");
+                    HBox pill = (HBox) ReflectionTestUtils.getField(ui, "activeSessionPill");
+                    assertFalse(pill.isVisible(),
+                            "Deleting active session externally must hide header pill");
+                }
+            });
+        } finally {
+            onFx(ui::stopBackgroundTimers);
+            if (stageHolder[0] != null) {
+                onFx(stageHolder[0]::close);
+            }
+        }
+    }
+
+    @Test
+    void failedDriveCheckDuringExitLeavesWindowOpenWithoutUploading() throws Exception {
+        when(driveService.checkSyncStatus()).thenThrow(new IllegalStateException("offline"));
+        StudySyncJavaFXApp app = new StudySyncJavaFXApp();
+        StudySyncUI ui = mock(StudySyncUI.class);
+        CompletableFuture<DialogPane> feedback = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            feedback.complete(invocation.getArgument(0));
+            return null;
+        }).when(ui).styleDialogPane(any());
+        ReflectionTestUtils.setField(app, "studySyncUI", ui);
+        Stage[] owner = new Stage[1];
+        try {
+            onFx(() -> {
+                owner[0] = new Stage();
+                owner[0].setScene(new Scene(new HBox(), 400, 200));
+                owner[0].show();
+                ReflectionTestUtils.invokeMethod(app, "checkSyncAndUploadToDriveAndExit", owner[0], driveService);
+            });
+            DialogPane dialog = feedback.get(10, TimeUnit.SECONDS);
+            onFx(() -> {
+                assertTrue(dialog.getContentText().contains("Nothing was uploaded"));
+                assertTrue(owner[0].isShowing());
+                assertEquals(false, ReflectionTestUtils.getField(app, "shutdownInProgress"));
+                verify(driveService, never()).uploadDatabaseSnapshot();
+            });
+        } finally {
+            onFx(() -> owner[0].close());
+        }
+    }
+
+    @Test
+    void failedSaveKeepsDraftAndBlocksTabSwitchAndDeepLinkUntilRetry() throws Exception {
+        StudySyncUI ui = new StudySyncUI(taskService, categoryService, studyService,
+                dateTimeService, scoringService, driveService, UiExecutor.direct());
+        onFx(() -> {
+            Stage stage = new Stage();
+            try (var goals = mockStatic(StudyGoal.class)) {
+                goals.when(StudyGoal::findDelayedAndNotReplanned).thenReturn(List.of());
+                ui.start(stage, null);
+                TabPane tabs = (TabPane) ReflectionTestUtils.getField(ui, "tabPane");
+                var selection = tabs.getSelectionModel();
+                selection.select(1);
+                var planner = selection.getSelectedItem();
+                TextArea reflection = (TextArea) ReflectionTestUtils.getField(planner.getContent(), "reflectionArea");
+                reflection.setText("Keep this draft");
+                doThrow(new IllegalStateException("disk full"))
+                        .when(studyService).saveReflectionText(TODAY, "Keep this draft");
+
+                selection.select(2);
+                assertEquals(planner, selection.getSelectedItem());
+                assertTrue(planner.isSelected());
+                assertFalse(ui.getToastHost().getChildren().isEmpty());
+                ui.getAppNavigator().openDiaryDate(TODAY.plusDays(1));
+                assertEquals(planner, selection.getSelectedItem());
+                assertEquals("Keep this draft", reflection.getText());
+                verify(studyService, never()).getAllDailyReflections();
+                verify(studyService, never()).getDailyReflectionForDate(TODAY.plusDays(1));
+
+                ReflectionTestUtils.invokeMethod(ui, "setupTabReordering");
+                tabs.requestFocus();
+                for (KeyCode key : List.of(KeyCode.RIGHT, KeyCode.LEFT)) {
+                    tabs.getOnKeyPressed().handle(new KeyEvent(KeyEvent.KEY_PRESSED, "", "", key,
+                            false, true, false, false));
+                    assertEquals(planner, selection.getSelectedItem());
+                    assertEquals(key == KeyCode.RIGHT ? 2 : 1, selection.getSelectedIndex());
+                    assertTrue(planner.isSelected());
+                    assertEquals("Keep this draft", reflection.getText());
+                }
+
+                doNothing().when(studyService).saveReflectionText(TODAY, "Keep this draft");
+                ui.getAppNavigator().openDiaryDate(TODAY.plusDays(1));
+                assertEquals(2, selection.getSelectedIndex());
+                verify(studyService).getDailyReflectionForDate(TODAY.plusDays(1));
+            } finally {
+                ui.stopBackgroundTimers();
+                stage.close();
+            }
+        });
+    }
+
+    @Test
+    void switchingTabsFlushesOutgoingReflectionBeforeIncomingTabLoads() throws Exception {
+        StudySyncUI ui = new StudySyncUI(taskService, categoryService, studyService,
+                dateTimeService, scoringService, driveService, UiExecutor.direct());
+        Stage[] stageHolder = new Stage[1];
+        try {
+            onFx(() -> {
+                try (var goals = mockStatic(StudyGoal.class)) {
+                    goals.when(StudyGoal::findDelayedAndNotReplanned).thenReturn(List.of());
+
+                    stageHolder[0] = new Stage();
+                    ui.start(stageHolder[0], null);
+                    TabPane tabPane = (TabPane) ReflectionTestUtils.getField(ui, "tabPane");
+
+                    // Select Study Planner (index 1) and edit reflection without flushing
+                    tabPane.getSelectionModel().select(1);
+                    StudyPlannerPanel planner = (StudyPlannerPanel) ((Map<?, ?>) ReflectionTestUtils.getField(ui, "panelMap"))
+                            .get(tabPane.getSelectionModel().getSelectedItem());
+                    TextArea reflectionArea = (TextArea) ReflectionTestUtils.getField(planner, "reflectionArea");
+                    reflectionArea.setText("Fresh planner reflection");
+
+                    // Switch to Reflection Diary (index 2): outgoing Planner must flush BEFORE Diary reads H2
+                    tabPane.getSelectionModel().select(2);
+
+                    var order = inOrder(studyService);
+                    order.verify(studyService).saveReflectionText(TODAY, "Fresh planner reflection");
+                    order.verify(studyService).getDailyReflectionForDate(TODAY);
+                }
+            });
+        } finally {
+            onFx(ui::stopBackgroundTimers);
             if (stageHolder[0] != null) {
                 onFx(stageHolder[0]::close);
             }

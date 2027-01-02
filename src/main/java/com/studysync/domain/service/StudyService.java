@@ -20,6 +20,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -39,8 +40,8 @@ public class StudyService {
     private final DateTimeService dateTimeService;
     private final TaskService taskService;
 
-    /** Guards processAllDelayedGoals() so the full scan runs at most once per calendar day. */
-    private LocalDate lastDelayProcessingDate;
+    /** Guards processAllDelayedGoals() so the full scan runs at most once per calendar day after commit. */
+    private volatile LocalDate lastDelayProcessingDate;
 
     /** While true, reading goals does not sweep overdue attempts; see {@link #holdOverdueSweep()}. */
     private boolean overdueSweepHeld;
@@ -166,7 +167,18 @@ public class StudyService {
         synchronized (this) {
             if (!overdueSweepHeld && !today.equals(lastDelayProcessingDate)) {
                 processAllDelayedGoals();
-                lastDelayProcessingDate = today;
+                if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            synchronized (StudyService.this) {
+                                lastDelayProcessingDate = today;
+                            }
+                        }
+                    });
+                } else {
+                    lastDelayProcessingDate = today;
+                }
             }
         }
     }
@@ -688,6 +700,13 @@ public class StudyService {
     }
 
     public void endStudySession(StudySession session, StudySessionEnd endDetails) {
+        if (session == null || session.getId() == null) {
+            throw ValidationException.requiredFieldMissing("session");
+        }
+        Optional<StudySession> stored = StudySession.findById(session.getId());
+        if (stored.isEmpty() || !stored.get().isActive()) {
+            throw ValidationException.invalidInput("session", "This study session was already deleted or ended.");
+        }
         // Calculates points and timestamps; a failed save leaves the session running.
         session.endAndSave(endDetails.getFocusLevel(), endDetails.getNotes());
         markDirtyAndSaveLocally("study session completion");
@@ -695,13 +714,21 @@ public class StudyService {
                 session.getId(), session.getDate(), session.getDurationMinutes(), session.getFocusLevel());
     }
 
-    /** Persists live notes for an active study session so tab switches and restarts never drop them. */
+    /**
+     * Persists live notes for an active study session so tab switches and restarts never drop them.
+     * Verifies the row still exists and is active (never resurrecting a deleted session via MERGE),
+     * and deliberately leaves {@code durationMinutes} untouched until the session ends so active
+     * sessions never score differently just because notes were typed.
+     */
     public void saveActiveSessionText(StudySession session, String text) {
-        if (session == null || !session.isActive()) {
+        if (session == null || !session.isActive() || session.getId() == null) {
+            return;
+        }
+        Optional<StudySession> stored = StudySession.findById(session.getId());
+        if (stored.isEmpty() || !stored.get().isActive()) {
             return;
         }
         session.setSessionText(text == null ? "" : text);
-        session.updateRealTimeProgress();
         session.save();
         markDirtyAndSaveLocally("live session notes update");
     }
@@ -782,6 +809,72 @@ public class StudyService {
     @Transactional(readOnly = true)
     public List<StudySession> getSessionsForDate(LocalDate date) {
         return StudySession.findByDate(date);
+    }
+
+    /**
+     * Loads every session in {@code [startDate, endDate]} in a single query, returning an entry
+     * for every date in the range (empty list when a day has no sessions) so calendar day clicks
+     * can read from the cached period snapshot without issuing per-click queries.
+     */
+    @Transactional(readOnly = true)
+    public Map<LocalDate, List<StudySession>> getSessionsInRange(LocalDate startDate, LocalDate endDate) {
+        if (startDate == null || endDate == null || startDate.isAfter(endDate)) {
+            return Map.of();
+        }
+        Map<LocalDate, List<StudySession>> byDate = new LinkedHashMap<>();
+        for (LocalDate d = startDate; !d.isAfter(endDate); d = d.plusDays(1)) {
+            byDate.put(d, new ArrayList<>());
+        }
+        for (StudySession session : StudySession.findInDateRange(startDate, endDate)) {
+            if (session.getDate() != null) {
+                List<StudySession> bucket = byDate.get(session.getDate());
+                if (bucket != null) {
+                    bucket.add(session);
+                }
+            }
+        }
+        return byDate;
+    }
+
+    /**
+     * Loads daily reflections in {@code [startDate, endDate]} in a single query, returning an
+     * explicit entry for every date in the range ({@code null} when absent) so calendar day clicks
+     * can read from the prefetched snapshot without issuing per-click queries.
+     */
+    @Transactional(readOnly = true)
+    public Map<LocalDate, DailyReflection> getDailyReflectionsInRange(LocalDate startDate, LocalDate endDate) {
+        if (startDate == null || endDate == null || startDate.isAfter(endDate)) {
+            return Map.of();
+        }
+        Map<LocalDate, DailyReflection> byDate = new LinkedHashMap<>();
+        for (LocalDate d = startDate; !d.isAfter(endDate); d = d.plusDays(1)) {
+            byDate.put(d, null);
+        }
+        for (DailyReflection reflection : DailyReflection.findInDateRange(startDate, endDate)) {
+            if (reflection.getDate() != null && byDate.containsKey(reflection.getDate())) {
+                byDate.put(reflection.getDate(), reflection);
+            }
+        }
+        return byDate;
+    }
+
+    /**
+     * Loads linked session counts for every requested goal ID in one batched query, populating
+     * explicit {@code 0L} entries for goals with no linked sessions.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Long> getSessionCountsByGoalIds(Set<String> goalIds) {
+        if (goalIds == null || goalIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> raw = StudySession.countByGoalIds(goalIds);
+        Map<String, Long> counts = new LinkedHashMap<>();
+        for (String id : goalIds) {
+            if (id != null && !id.isBlank()) {
+                counts.put(id, raw.getOrDefault(id, 0L));
+            }
+        }
+        return counts;
     }
 
     @Transactional(readOnly = true)

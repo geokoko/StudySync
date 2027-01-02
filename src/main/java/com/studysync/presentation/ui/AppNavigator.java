@@ -11,21 +11,31 @@ import java.util.function.Consumer;
  */
 public final class AppNavigator {
 
-    private static final AppNavigator NO_OP = new AppNavigator(null, null, null, null);
+    private static final AppNavigator NO_OP = new AppNavigator(null, null, null, null, null);
 
     private final Consumer<String> onOpenTask;
     private final Consumer<LocalDate> onOpenPlannerDate;
     private final Consumer<LocalDate> onOpenDiaryDate;
     private final Runnable onDataChanged;
+    private final Consumer<String> onSessionDeleted;
 
     public AppNavigator(Consumer<String> onOpenTask,
                         Consumer<LocalDate> onOpenPlannerDate,
                         Consumer<LocalDate> onOpenDiaryDate,
                         Runnable onDataChanged) {
+        this(onOpenTask, onOpenPlannerDate, onOpenDiaryDate, onDataChanged, null);
+    }
+
+    public AppNavigator(Consumer<String> onOpenTask,
+                        Consumer<LocalDate> onOpenPlannerDate,
+                        Consumer<LocalDate> onOpenDiaryDate,
+                        Runnable onDataChanged,
+                        Consumer<String> onSessionDeleted) {
         this.onOpenTask = onOpenTask;
         this.onOpenPlannerDate = onOpenPlannerDate;
         this.onOpenDiaryDate = onOpenDiaryDate;
         this.onDataChanged = onDataChanged;
+        this.onSessionDeleted = onSessionDeleted;
     }
 
     public static AppNavigator noOp() {
@@ -58,5 +68,13 @@ public final class AppNavigator {
         if (onDataChanged != null) {
             onDataChanged.run();
         }
+    }
+
+    /** Notifies listeners when a study session is deleted so active-session timers and UI reset immediately. */
+    public void notifySessionDeleted(String sessionId) {
+        if (sessionId != null && !sessionId.isBlank() && onSessionDeleted != null) {
+            onSessionDeleted.accept(sessionId);
+        }
+        notifyDataChanged();
     }
 }

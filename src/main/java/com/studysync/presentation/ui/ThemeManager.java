@@ -10,6 +10,7 @@ import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.beans.property.ReadOnlyBooleanWrapper;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.value.ObservableValue;
+import javafx.collections.ObservableList;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.control.DialogPane;
@@ -39,6 +40,8 @@ public class ThemeManager {
 
     public static final String CLASS_LIGHT = "theme-light";
     public static final String CLASS_DARK = "theme-dark";
+    private static final String STYLES_CSS = "/styles.css";
+    private static final String THEME_DARK_CSS = "/theme-dark.css";
     private static final String[] BUNDLED_FONTS = {
             "/fonts/Roboto-Regular.ttf",
             "/fonts/Roboto-Bold.ttf",
@@ -73,6 +76,7 @@ public class ThemeManager {
     private final ObjectProperty<UiPreferences.ThemeMode> themeMode = new SimpleObjectProperty<>(UiPreferences.ThemeMode.SYSTEM);
     private final ReadOnlyBooleanWrapper dark = new ReadOnlyBooleanWrapper(false);
     private final List<WeakReference<Scene>> registeredScenes = new ArrayList<>();
+    private final List<WeakReference<DialogPane>> registeredDialogPanes = new ArrayList<>();
     private final ObservableValue<ColorScheme> systemColorScheme;
     private boolean osListenerAttached;
     private String lastAppliedUserAgentStylesheet;
@@ -126,10 +130,6 @@ public class ThemeManager {
         }
         loadBundledFontsOnce();
         ensureOsListenerAttached();
-        String appStylesheet = getClass().getResource("/styles.css").toExternalForm();
-        if (!scene.getStylesheets().contains(appStylesheet)) {
-            scene.getStylesheets().add(appStylesheet);
-        }
         boolean alreadyTracked = false;
         for (Iterator<WeakReference<Scene>> it = registeredScenes.iterator(); it.hasNext(); ) {
             Scene existing = it.next().get();
@@ -145,16 +145,26 @@ public class ThemeManager {
         applyCurrentTheme();
     }
 
-    /** Applies StudySync's stylesheet and current theme class to an OS-level native dialog/alert. */
+    /** Applies StudySync's stylesheets and tracks an OS-level native dialog/alert for live theme updates. */
     public void styleDialogPane(DialogPane pane) {
         if (pane == null) {
             return;
         }
-        String appStylesheet = getClass().getResource("/styles.css").toExternalForm();
-        if (!pane.getStylesheets().contains(appStylesheet)) {
-            pane.getStylesheets().add(appStylesheet);
+        loadBundledFontsOnce();
+        ensureOsListenerAttached();
+        boolean alreadyTracked = false;
+        for (Iterator<WeakReference<DialogPane>> it = registeredDialogPanes.iterator(); it.hasNext(); ) {
+            DialogPane existing = it.next().get();
+            if (existing == null) {
+                it.remove();
+            } else if (existing == pane) {
+                alreadyTracked = true;
+            }
         }
-        applyThemeClass(pane, isDark());
+        if (!alreadyTracked) {
+            registeredDialogPanes.add(new WeakReference<>(pane));
+        }
+        applyCurrentTheme();
     }
 
     public void applyCurrentTheme() {
@@ -182,7 +192,38 @@ public class ThemeManager {
                 it.remove();
                 continue;
             }
+            applyThemeStylesheets(scene.getStylesheets(), shouldBeDark);
             applyThemeClass(scene.getRoot(), shouldBeDark);
+        }
+
+        for (Iterator<WeakReference<DialogPane>> it = registeredDialogPanes.iterator(); it.hasNext(); ) {
+            DialogPane pane = it.next().get();
+            if (pane == null) {
+                it.remove();
+                continue;
+            }
+            applyThemeStylesheets(pane.getStylesheets(), shouldBeDark);
+            applyThemeClass(pane, shouldBeDark);
+        }
+    }
+
+    private void applyThemeStylesheets(ObservableList<String> stylesheets, boolean isDark) {
+        String appStylesheet = getClass().getResource(STYLES_CSS).toExternalForm();
+        String darkStylesheet = getClass().getResource(THEME_DARK_CSS).toExternalForm();
+        if (!stylesheets.contains(appStylesheet)) {
+            stylesheets.add(appStylesheet);
+        }
+        if (isDark) {
+            int appIndex = stylesheets.indexOf(appStylesheet);
+            int darkIndex = stylesheets.indexOf(darkStylesheet);
+            if (darkIndex < 0) {
+                stylesheets.add(darkStylesheet);
+            } else if (darkIndex < appIndex) {
+                stylesheets.remove(darkStylesheet);
+                stylesheets.add(darkStylesheet);
+            }
+        } else {
+            stylesheets.remove(darkStylesheet);
         }
     }
 

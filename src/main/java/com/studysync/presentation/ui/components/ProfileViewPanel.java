@@ -14,6 +14,7 @@ import com.studysync.presentation.ui.ToastHost;
 import com.studysync.presentation.ui.UiExecutor;
 import com.studysync.presentation.ui.UiPreferences;
 import javafx.application.Platform;
+import javafx.beans.value.ChangeListener;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.*;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 /**
@@ -46,10 +48,16 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
     private final ThemeManager themeManager;
     private final ToastHost toastHost;
     private final AppNavigator appNavigator;
+    private final Runnable onStagedDownloadRestart;
     private volatile GoogleDriveService.SyncStatus lastKnownSyncStatus = GoogleDriveService.SyncStatus.UNKNOWN;
     private int analyticsLoadGeneration;
     private int driveCheckGeneration;
     private int signInGeneration;
+    private boolean driveActionInFlight;
+    private boolean signInInFlight;
+    private boolean syncCheckInFlight;
+    private AtomicBoolean activeSignInCancelToken;
+    private ChangeListener<UiPreferences.ThemeMode> themeModeListener;
     private List<StudyGoal> cachedGoalHistory = List.of();
     
     // UI Components for dynamic updates
@@ -96,6 +104,14 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
                            ScoringService scoringService, GoogleDriveService googleDriveService,
                            Executor backgroundExecutor, ThemeManager themeManager, ToastHost toastHost,
                            AppNavigator appNavigator) {
+        this(studyService, dateTimeService, scoringService, googleDriveService,
+                backgroundExecutor, themeManager, toastHost, appNavigator, null);
+    }
+
+    public ProfileViewPanel(StudyService studyService, DateTimeService dateTimeService,
+                           ScoringService scoringService, GoogleDriveService googleDriveService,
+                           Executor backgroundExecutor, ThemeManager themeManager, ToastHost toastHost,
+                           AppNavigator appNavigator, Runnable onStagedDownloadRestart) {
         this.studyService = studyService;
         this.dateTimeService = dateTimeService;
         this.scoringService = scoringService;
@@ -104,6 +120,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         this.themeManager = themeManager;
         this.toastHost = toastHost;
         this.appNavigator = appNavigator != null ? appNavigator : AppNavigator.noOp();
+        this.onStagedDownloadRestart = onStagedDownloadRestart;
         
         // Create main content container
         VBox mainContent = new VBox(20);
@@ -184,11 +201,12 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
                 themeManager.setThemeMode(newMode);
             }
         });
-        themeManager.themeModeProperty().addListener((obs, oldMode, newMode) -> {
+        themeModeListener = (obs, oldMode, newMode) -> {
             if (newMode != null && themeSelector.getValue() != newMode) {
                 themeSelector.setValue(newMode);
             }
-        });
+        };
+        themeManager.themeModeProperty().addListener(themeModeListener);
 
         HBox row = new HBox(12, themeLabel, themeSelector);
         row.setAlignment(Pos.CENTER_LEFT);
@@ -211,12 +229,12 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         driveHintLabel = new Label();
         driveHintLabel.setWrapText(true);
         TaskStyleUtils.fontItalic(driveHintLabel, 12);
-        TaskStyleUtils.textColor(driveHintLabel, "#7f8c8d");
+        TaskStyleUtils.textColor(driveHintLabel, TaskStyleUtils.COLOR_MUTED);
         
         driveActionStatusLabel = new Label();
         driveActionStatusLabel.setWrapText(true);
         TaskStyleUtils.fontNormal(driveActionStatusLabel, 12);
-        TaskStyleUtils.textColor(driveActionStatusLabel, "#16a085");
+        TaskStyleUtils.textColor(driveActionStatusLabel, TaskStyleUtils.COLOR_SUCCESS);
         
         driveSignInButton = new Button("Sign in with Google");
         driveSignInButton.setGraphic(TaskStyleUtils.iconLabel("\u2192", 14));
@@ -245,12 +263,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         driveSyncButton = new Button("Sync to Drive now");
         driveSyncButton.setGraphic(TaskStyleUtils.iconLabel("\u2191", 14));
         driveSyncButton.getStyleClass().add("btn-success");
-        driveSyncButton.setOnAction(e -> runDriveAction(
-            "Uploading database to Google Drive…",
-            () -> googleDriveService.uploadDatabaseSnapshot(),
-            "Upload complete!",
-            "Upload failed. Check your connection and credentials."
-        ));
+        driveSyncButton.setOnAction(e -> beginDriveUpload());
 
         driveDownloadButton = new Button("Download from Drive");
         driveDownloadButton.setGraphic(TaskStyleUtils.iconLabel("\u2193", 14));
@@ -275,26 +288,36 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         return section;
     }
     
+    /** Releases listeners, cancels any in-flight OAuth attempt, and ignores stale async callbacks. */
+    public void dispose() {
+        analyticsLoadGeneration++;
+        driveCheckGeneration++;
+        if (themeManager != null && themeModeListener != null) {
+            themeManager.themeModeProperty().removeListener(themeModeListener);
+            themeModeListener = null;
+        }
+        if (signInInFlight || activeSignInCancelToken != null) {
+            cancelGoogleSignIn();
+        }
+    }
+
     private void refreshDriveSyncState() {
         int generation = ++driveCheckGeneration;
         if (googleDriveService == null || !googleDriveService.isIntegrationEnabled()) {
+            syncCheckInFlight = false;
+            lastKnownSyncStatus = GoogleDriveService.SyncStatus.DISABLED;
             driveStatusLabel.setText("Google Drive sync is currently disabled. Configure config/google/drive.properties to enable it.");
             driveHintLabel.setText("Once enabled, StudySync will store the H2 database inside a private folder in your Google Drive account.");
             driveActionStatusLabel.setText("");
-            driveSignInButton.setDisable(true);
-            driveSignOutButton.setDisable(true);
-            driveSyncButton.setDisable(true);
-            driveDownloadButton.setDisable(true);
+            updateDriveButtons();
             return;
         }
         if (googleDriveService.isSignedIn()) {
             driveDownloadButton.setText(googleDriveService.isRestartSupported()
                     ? "Download from Drive & Restart"
                     : "Download from Drive & Apply on Next Launch");
-            driveSignInButton.setDisable(true);
-            driveSignOutButton.setDisable(false);
-            driveSyncButton.setDisable(false);
-            driveDownloadButton.setDisable(false);
+            syncCheckInFlight = true;
+            updateDriveButtons();
             driveStatusLabel.setText("Connected as " + googleDriveService.getSignedInAccountEmail().orElse("Google Account") + ".");
             driveStatusLabel.setGraphic(null);
             driveHintLabel.setText("Checking Google Drive sync status…");
@@ -303,20 +326,21 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
                         if (generation != driveCheckGeneration) {
                             return;
                         }
-                        if (error != null) {
+                        syncCheckInFlight = false;
+                        if (error != null || status == null) {
                             lastKnownSyncStatus = GoogleDriveService.SyncStatus.UNKNOWN;
                             driveHintLabel.setText("Unable to determine sync status right now.");
+                            updateDriveButtons();
                             return;
                         }
                         applySyncStatus(status);
                     }));
         } else {
+            syncCheckInFlight = false;
+            lastKnownSyncStatus = GoogleDriveService.SyncStatus.UNKNOWN;
             driveStatusLabel.setText("Not signed in with Google yet.");
             driveHintLabel.setText("Sign in to store your StudySync H2 database in your private Google Drive for safe multi-device access.");
-            driveSignInButton.setDisable(false);
-            driveSignOutButton.setDisable(true);
-            driveSyncButton.setDisable(true);
-            driveDownloadButton.setDisable(true);
+            updateDriveButtons();
         }
     }
 
@@ -328,95 +352,195 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
                 driveStatusLabel.setText("Connected as " + email + ". Local unsaved changes conflict with a newer Drive database.");
                 driveStatusLabel.setGraphic(TaskStyleUtils.iconLabel("\u26A0", 13));
                 driveHintLabel.setText("Download will stage the newer Drive database and preserve your current local DB in a backup on next launch.");
-                driveSyncButton.setDisable(true);
             }
             case DRIVE_NEWER -> {
                 driveStatusLabel.setText("Connected as " + email + ". Google Drive has a newer database.");
                 driveStatusLabel.setGraphic(TaskStyleUtils.iconLabel("\u2193", 13));
                 driveHintLabel.setText("Download it to stage the newer database for next launch.");
-                driveSyncButton.setDisable(false);
             }
             case LOCAL_NEWER -> {
                 driveStatusLabel.setText("Connected as " + email + ". This device has local changes not yet uploaded to Drive.");
                 driveStatusLabel.setGraphic(TaskStyleUtils.iconLabel("\u26A0", 13));
                 driveHintLabel.setText("Upload your local database, or download from Drive to stage the remote DB and keep your current local copy in a backup.");
-                driveSyncButton.setDisable(false);
             }
             case UP_TO_DATE -> {
                 driveStatusLabel.setText("Connected as " + email + ". Local and Drive databases are in sync.");
                 driveStatusLabel.setGraphic(null);
                 driveHintLabel.setText("Uploads are explicit. Use Sync to Drive when you want to push this device's database.");
-                driveSyncButton.setDisable(false);
             }
             case UNKNOWN -> {
                 driveStatusLabel.setText("Connected as " + email + ". Sync status is currently unknown.");
                 driveStatusLabel.setGraphic(null);
                 driveHintLabel.setText("You can still save locally or retry the Drive actions.");
-                driveSyncButton.setDisable(false);
             }
             case DISABLED -> {
                 driveStatusLabel.setText("Google Drive sync is disabled.");
                 driveStatusLabel.setGraphic(null);
                 driveHintLabel.setText("Configure Google Drive settings to enable sync.");
-                driveSyncButton.setDisable(true);
             }
         }
+        updateDriveButtons();
     }
     
     private void beginGoogleSignIn() {
+        if (signInInFlight || driveActionInFlight) {
+            return;
+        }
         int generation = ++signInGeneration;
-        setDriveButtonsDisabled(true);
+        AtomicBoolean cancelToken = new AtomicBoolean(false);
+        activeSignInCancelToken = cancelToken;
+        signInInFlight = true;
+        updateDriveButtons();
         driveCancelSignInButton.setVisible(true);
         driveCancelSignInButton.setManaged(true);
         driveCancelSignInButton.setDisable(false);
         driveActionStatusLabel.setText("Opening Google sign-in in your browser…");
-        CompletableFuture.supplyAsync(() -> googleDriveService.signInWithGoogle(), backgroundExecutor)
-                .whenComplete((result, error) -> Platform.runLater(() -> {
-                    if (generation != signInGeneration) {
-                        return;
-                    }
-                    driveCancelSignInButton.setVisible(false);
-                    driveCancelSignInButton.setManaged(false);
-                    setDriveButtonsDisabled(false);
-                    if (error != null || !Boolean.TRUE.equals(result)) {
-                        if (error != null) {
-                            logger.warn("Google Drive sign-in failed", error);
-                        }
-                        String msg = "Unable to sign in with Google. Please try again.";
-                        driveActionStatusLabel.setText(msg);
-                        if (toastHost != null) {
-                            toastHost.error(msg);
-                        }
-                    } else {
-                        String msg = "Signed in successfully. Use the Drive controls below to upload or stage a download.";
-                        driveActionStatusLabel.setText(msg);
-                        if (toastHost != null) {
-                            toastHost.success(msg);
-                        }
-                    }
+        Thread oauthThread = new Thread(() -> {
+            Boolean result = null;
+            Throwable error = null;
+            try {
+                result = googleDriveService.signInWithGoogle(cancelToken);
+            } catch (Throwable t) {
+                error = t;
+            }
+            Boolean finalResult = result;
+            Throwable finalError = error;
+            Platform.runLater(() -> {
+                if (activeSignInCancelToken == cancelToken) {
+                    activeSignInCancelToken = null;
+                }
+                signInInFlight = false;
+                driveCancelSignInButton.setVisible(false);
+                driveCancelSignInButton.setManaged(false);
+                driveCancelSignInButton.setDisable(false);
+                if (!Boolean.TRUE.equals(finalResult) && (generation != signInGeneration || cancelToken.get())) {
+                    driveActionStatusLabel.setText("Google sign-in cancelled.");
+                    updateDriveButtons();
                     refreshDriveSyncState();
-                }));
+                    return;
+                }
+                if (finalError != null || !Boolean.TRUE.equals(finalResult)) {
+                    if (finalError != null) {
+                        logger.warn("Google Drive sign-in failed", finalError);
+                    }
+                    String msg = "Unable to sign in with Google. Please try again.";
+                    driveActionStatusLabel.setText(msg);
+                    if (toastHost != null) {
+                        toastHost.error(msg);
+                    }
+                } else {
+                    String msg = "Signed in successfully. Use the Drive controls below to upload or stage a download.";
+                    driveActionStatusLabel.setText(msg);
+                    if (toastHost != null) {
+                        toastHost.success(msg);
+                    }
+                }
+                updateDriveButtons();
+                refreshDriveSyncState();
+            });
+        }, "studysync-google-oauth-" + generation);
+        oauthThread.setDaemon(true);
+        oauthThread.start();
     }
 
     private void cancelGoogleSignIn() {
         signInGeneration++;
-        driveCancelSignInButton.setVisible(false);
-        driveCancelSignInButton.setManaged(false);
+        AtomicBoolean token = activeSignInCancelToken;
+        driveCancelSignInButton.setDisable(true);
+        driveActionStatusLabel.setText("Cancelling Google sign-in…");
         if (googleDriveService != null) {
-            googleDriveService.cancelSignIn();
+            if (token != null) {
+                googleDriveService.cancelSignIn(token);
+            } else {
+                googleDriveService.cancelSignIn();
+            }
         }
-        setDriveButtonsDisabled(false);
-        driveActionStatusLabel.setText("Google sign-in cancelled.");
-        refreshDriveSyncState();
+        updateDriveButtons();
+    }
+
+    private void beginDriveUpload() {
+        if (driveActionInFlight || signInInFlight) {
+            return;
+        }
+        driveActionInFlight = true;
+        updateDriveButtons();
+        driveActionStatusLabel.setText("Checking Google Drive sync status…");
+        CompletableFuture.supplyAsync(googleDriveService::checkSyncStatus, backgroundExecutor)
+                .whenComplete((status, error) -> Platform.runLater(() -> {
+                    GoogleDriveService.SyncStatus effectiveStatus = (error != null || status == null)
+                            ? GoogleDriveService.SyncStatus.UNKNOWN : status;
+                    applySyncStatus(effectiveStatus);
+                    if (!effectiveStatus.isVerified() || effectiveStatus == GoogleDriveService.SyncStatus.CONFLICT) {
+                        driveActionInFlight = false;
+                        updateDriveButtons();
+                        String msg = effectiveStatus == GoogleDriveService.SyncStatus.CONFLICT
+                                ? "Upload blocked: local changes conflict with a newer Drive database. Download from Drive to resolve."
+                                : "Upload blocked. Could not verify the Google Drive database. Retry or save locally.";
+                        driveActionStatusLabel.setText(msg);
+                        if (toastHost != null) {
+                            toastHost.error(msg);
+                        }
+                        return;
+                    }
+                    if (effectiveStatus == GoogleDriveService.SyncStatus.DRIVE_NEWER && !confirmOverwriteDrive()) {
+                        driveActionInFlight = false;
+                        updateDriveButtons();
+                        driveActionStatusLabel.setText("Upload cancelled.");
+                        return;
+                    }
+                    driveActionStatusLabel.setText("Uploading database to Google Drive…");
+                    CompletableFuture.supplyAsync(googleDriveService::uploadDatabaseSnapshot)
+                            .whenComplete((result, uploadError) -> Platform.runLater(() -> {
+                                driveActionInFlight = false;
+                                if (uploadError != null || !Boolean.TRUE.equals(result)) {
+                                    if (uploadError != null) {
+                                        logger.warn("Google Drive upload failed", uploadError);
+                                    }
+                                    String msg = "Upload failed. Check your connection and credentials.";
+                                    driveActionStatusLabel.setText(msg);
+                                    if (toastHost != null) {
+                                        toastHost.error(msg);
+                                    }
+                                } else {
+                                    String msg = "Upload complete!";
+                                    driveActionStatusLabel.setText(msg);
+                                    if (toastHost != null) {
+                                        toastHost.success(msg);
+                                    }
+                                }
+                                updateDriveButtons();
+                                refreshDriveSyncState();
+                            }));
+                }));
+    }
+
+    private boolean confirmOverwriteDrive() {
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        alert.initOwner(getScene() != null ? getScene().getWindow() : null);
+        alert.setTitle("Overwrite Newer Google Drive Database?");
+        alert.setHeaderText("Google Drive has a newer database");
+        alert.setContentText("Uploading now will overwrite the newer database on Google Drive with this device's copy. "
+                + "Download from Drive instead if you want to keep Drive's changes.");
+        if (themeManager != null) {
+            themeManager.styleDialogPane(alert.getDialogPane());
+        }
+        ButtonType overwrite = new ButtonType("Overwrite Drive");
+        ButtonType cancel = new ButtonType("Cancel", ButtonBar.ButtonData.CANCEL_CLOSE);
+        alert.getButtonTypes().setAll(overwrite, cancel);
+        return alert.showAndWait().filter(overwrite::equals).isPresent();
     }
 
     private void runDriveAction(String pendingMessage, java.util.function.Supplier<Boolean> action,
                                 String successMessage, String failureMessage) {
-        setDriveButtonsDisabled(true);
+        if (driveActionInFlight || signInInFlight) {
+            return;
+        }
+        driveActionInFlight = true;
+        updateDriveButtons();
         driveActionStatusLabel.setText(pendingMessage);
         CompletableFuture.supplyAsync(action)
             .whenComplete((result, error) -> Platform.runLater(() -> {
-                setDriveButtonsDisabled(false);
+                driveActionInFlight = false;
                 if (error != null) {
                     logger.warn("Google Drive action failed", error);
                     driveActionStatusLabel.setText(failureMessage);
@@ -434,24 +558,31 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
                         toastHost.error(failureMessage);
                     }
                 }
+                updateDriveButtons();
                 refreshDriveSyncState();
             }));
     }
 
     private void beginStagedDownload() {
-        setDriveButtonsDisabled(true);
+        if (driveActionInFlight || signInInFlight) {
+            return;
+        }
+        driveActionInFlight = true;
+        updateDriveButtons();
         driveActionStatusLabel.setText("Checking Google Drive sync status…");
         CompletableFuture.supplyAsync(googleDriveService::checkSyncStatus)
                 .whenComplete((status, error) -> Platform.runLater(() -> {
                     if (error != null) {
-                        setDriveButtonsDisabled(false);
+                        driveActionInFlight = false;
+                        updateDriveButtons();
                         driveActionStatusLabel.setText("Unable to check Drive status. Please try again.");
                         refreshDriveSyncState();
                         return;
                     }
 
                     if (!confirmDownload(status)) {
-                        setDriveButtonsDisabled(false);
+                        driveActionInFlight = false;
+                        updateDriveButtons();
                         driveActionStatusLabel.setText("Drive download cancelled.");
                         refreshDriveSyncState();
                         return;
@@ -460,7 +591,8 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
                     driveActionStatusLabel.setText("Staging database download from Google Drive…");
                     CompletableFuture.supplyAsync(googleDriveService::stageDownloadFromDrive)
                             .whenComplete((result, stageError) -> Platform.runLater(() -> {
-                                setDriveButtonsDisabled(false);
+                                driveActionInFlight = false;
+                                updateDriveButtons();
                                 if (stageError != null) {
                                     logger.warn("Google Drive staging failed", stageError);
                                     driveActionStatusLabel.setText("Download failed. Check your connection and credentials.");
@@ -475,8 +607,12 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
 
                                 if (googleDriveService.isRestartSupported()) {
                                     driveActionStatusLabel.setText("Download staged. Restarting StudySync to apply it…");
-                                    StudySyncApplication.requestRestart();
-                                    Platform.exit();
+                                    if (onStagedDownloadRestart != null) {
+                                        onStagedDownloadRestart.run();
+                                    } else {
+                                        StudySyncApplication.requestRestart();
+                                        Platform.exit();
+                                    }
                                 } else {
                                     driveActionStatusLabel.setText("Download staged. Close and reopen StudySync to apply it.");
                                     refreshDriveSyncState();
@@ -510,13 +646,16 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         return alert.showAndWait().filter(ButtonType.OK::equals).isPresent();
     }
     
-    private void setDriveButtonsDisabled(boolean disabled) {
-        driveSignInButton.setDisable(disabled || (googleDriveService != null && googleDriveService.isSignedIn()));
-        driveSignOutButton.setDisable(disabled || googleDriveService == null || !googleDriveService.isSignedIn());
+    private void updateDriveButtons() {
+        boolean enabled = googleDriveService != null && googleDriveService.isIntegrationEnabled();
+        boolean busy = driveActionInFlight || signInInFlight;
+        boolean signedIn = enabled && googleDriveService.isSignedIn();
         boolean conflict = lastKnownSyncStatus == GoogleDriveService.SyncStatus.CONFLICT;
-        driveSyncButton.setDisable(disabled || googleDriveService == null || !googleDriveService.isSignedIn() || conflict);
-        driveDownloadButton.setDisable(disabled || googleDriveService == null || !googleDriveService.isSignedIn());
-        saveLocallyButton.setDisable(disabled);
+        driveSignInButton.setDisable(!enabled || busy || signedIn);
+        driveSignOutButton.setDisable(!enabled || busy || !signedIn);
+        driveSyncButton.setDisable(!enabled || busy || !signedIn || syncCheckInFlight || conflict);
+        driveDownloadButton.setDisable(!enabled || busy || !signedIn);
+        saveLocallyButton.setDisable(driveActionInFlight);
     }
     
     private VBox createProfileSummarySection() {
@@ -576,7 +715,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         
         goalHistoryCountLabel = new Label();
         TaskStyleUtils.fontNormal(goalHistoryCountLabel, 14);
-        TaskStyleUtils.textColor(goalHistoryCountLabel, "#7f8c8d");
+        TaskStyleUtils.textColor(goalHistoryCountLabel, TaskStyleUtils.COLOR_MUTED);
         
         Button viewAllBtn = new Button("» View All Goals");
         viewAllBtn.getStyleClass().add("btn-success");
@@ -612,7 +751,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         if (recentGoals.isEmpty()) {
             Label noGoalsLabel = new Label("No goals recorded yet.");
             TaskStyleUtils.fontNormal(noGoalsLabel, 12);
-            TaskStyleUtils.textColor(noGoalsLabel, "#7f8c8d");
+            TaskStyleUtils.textColor(noGoalsLabel, TaskStyleUtils.COLOR_MUTED);
             noGoalsLabel.setPadding(new Insets(10, 0, 0, 0));
             recentGoalsContainer.getChildren().add(noGoalsLabel);
         } else {
@@ -626,13 +765,17 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
                 Label moreLabel = new Label("... and " + (allGoals.size() - 5)
                         + " more. Click 'View All Goals' to filter and sort them.");
                 TaskStyleUtils.fontItalic(moreLabel, 11);
-                TaskStyleUtils.textColor(moreLabel, "#95a5a6");
+                TaskStyleUtils.textColor(moreLabel, TaskStyleUtils.COLOR_MUTED);
                 recentGoalsContainer.getChildren().add(moreLabel);
             }
         }
     }
     
     private HBox createGoalHistoryItem(StudyGoal goal, boolean detailed) {
+        return createGoalHistoryItem(goal, detailed, null);
+    }
+
+    private HBox createGoalHistoryItem(StudyGoal goal, boolean detailed, Runnable onBeforeOpenTask) {
         HBox item = new HBox(10);
         item.setAlignment(Pos.CENTER_LEFT);
         item.setPadding(detailed ? new Insets(10, 15, 10, 15) : new Insets(8, 12, 8, 12));
@@ -658,7 +801,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
 
         Label dateLabel = new Label(goalHistoryDateText(goal, detailed));
         TaskStyleUtils.fontNormal(dateLabel, detailed ? 11 : 10);
-        TaskStyleUtils.textColor(dateLabel, "#7f8c8d");
+        TaskStyleUtils.textColor(dateLabel, TaskStyleUtils.COLOR_MUTED);
 
         Label attemptLabel = new Label("Attempt " + goal.getAttemptNumber());
         TaskStyleUtils.fontNormal(attemptLabel, detailed ? 11 : 10);
@@ -669,7 +812,12 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
             Hyperlink openTaskLink = new Hyperlink("Open task");
             openTaskLink.setPadding(Insets.EMPTY);
             TaskStyleUtils.fontSemiBold(openTaskLink, detailed ? 11 : 10);
-            openTaskLink.setOnAction(e -> appNavigator.openTask(goal.getTaskId()));
+            openTaskLink.setOnAction(e -> {
+                if (onBeforeOpenTask != null) {
+                    onBeforeOpenTask.run();
+                }
+                appNavigator.openTask(goal.getTaskId());
+            });
             detailsBox.getChildren().add(openTaskLink);
         }
         textContainer.getChildren().addAll(descLabel, detailsBox);
@@ -697,7 +845,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         if (allGoals.isEmpty()) {
             Label noGoalsLabel = new Label("No goals recorded yet.");
             TaskStyleUtils.fontNormal(noGoalsLabel, 14);
-            TaskStyleUtils.textColor(noGoalsLabel, "#7f8c8d");
+            TaskStyleUtils.textColor(noGoalsLabel, TaskStyleUtils.COLOR_MUTED);
             noGoalsLabel.setWrapText(true);
             noGoalsLabel.setTextAlignment(javafx.scene.text.TextAlignment.CENTER);
             noGoalsLabel.setPadding(new Insets(50, 20, 50, 20));
@@ -728,7 +876,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
             scrollPane.setPrefHeight(430);
 
             Runnable refresh = () -> populateGoalHistoryDialog(
-                    goalsContainer, totalLabel, allGoals, filterCombo.getValue(), sortCombo.getValue());
+                    goalsContainer, totalLabel, allGoals, filterCombo.getValue(), sortCombo.getValue(), dialog::close);
             filterCombo.setOnAction(e -> refresh.run());
             sortCombo.setOnAction(e -> refresh.run());
             refresh.run();
@@ -750,7 +898,8 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
     }
 
     private void populateGoalHistoryDialog(VBox goalsContainer, Label totalLabel,
-                                           List<StudyGoal> allGoals, String filter, String sort) {
+                                           List<StudyGoal> allGoals, String filter, String sort,
+                                           Runnable onBeforeOpenTask) {
         goalsContainer.getChildren().clear();
         List<StudyGoal> visibleGoals = allGoals.stream()
             .filter(goal -> matchesGoalHistoryFilter(goal, filter))
@@ -762,14 +911,14 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         if (visibleGoals.isEmpty()) {
             Label emptyLabel = new Label("No goals match this filter.");
             TaskStyleUtils.fontNormal(emptyLabel, 13);
-            TaskStyleUtils.textColor(emptyLabel, "#7f8c8d");
+            TaskStyleUtils.textColor(emptyLabel, TaskStyleUtils.COLOR_MUTED);
             emptyLabel.setPadding(new Insets(30));
             goalsContainer.getChildren().add(emptyLabel);
             return;
         }
 
         for (StudyGoal goal : visibleGoals) {
-            goalsContainer.getChildren().add(createGoalHistoryItem(goal, true));
+            goalsContainer.getChildren().add(createGoalHistoryItem(goal, true, onBeforeOpenTask));
         }
     }
 
@@ -952,7 +1101,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
             logger.warn("Error updating stats cards", e);
             statsContainer.getChildren().clear();
             Label errorLabel = new Label("Unable to load statistics");
-            TaskStyleUtils.textColor(errorLabel, "#e74c3c");
+            TaskStyleUtils.textColor(errorLabel, TaskStyleUtils.COLOR_DANGER);
             statsContainer.getChildren().add(errorLabel);
         }
     }
@@ -988,7 +1137,7 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
         } catch (Exception e) {
             logger.warn("Error creating charts", e);
             Label errorLabel = new Label("Unable to load charts");
-            TaskStyleUtils.textColor(errorLabel, "#e74c3c");
+            TaskStyleUtils.textColor(errorLabel, TaskStyleUtils.COLOR_DANGER);
             chartsContainer.getChildren().add(errorLabel);
         }
     }
@@ -1106,8 +1255,8 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
     private record AnalyticsPayload(ScoringService.ProfileSnapshot snapshot, List<StudyGoal> goals) {
     }
 
-    @Override
-    public void updateDisplay() {
+    /** Reloads stats, goal history, and charts without triggering Google Drive network checks. */
+    public void refreshAnalyticsOnly() {
         int generation = ++analyticsLoadGeneration;
         analyticsLoadingLabel.setVisible(true);
         analyticsLoadingLabel.setManaged(true);
@@ -1131,6 +1280,11 @@ public class ProfileViewPanel extends ScrollPane implements RefreshablePanel {
                     updateGoalHistorySection(payload.goals());
                     updateCharts(payload.snapshot().recentSessionsByDate());
                 }));
+    }
+
+    @Override
+    public void updateDisplay() {
+        refreshAnalyticsOnly();
         refreshDriveSyncState();
     }
     

@@ -24,4 +24,8 @@ public interface RefreshablePanel {
     /** Context-aware search focus shortcut ({@code Ctrl+F}) for the active tab. */
     default void onSearchAction() {
     }
+
+    /** Persists per-machine layout preferences (such as split-pane divider ratios) when closing. */
+    default void saveLayoutPreferences() {
+    }
 }

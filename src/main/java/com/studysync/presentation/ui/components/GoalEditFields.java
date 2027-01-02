@@ -116,6 +116,7 @@ final class GoalEditFields {
     }
 
     private LocalDate validDate() {
+        TaskStyleUtils.commitDatePicker(date);
         if (date.getValue() == null) {
             throw new IllegalArgumentException("Planned date is required.");
         }

@@ -4,8 +4,10 @@ import com.google.api.client.auth.oauth2.Credential;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import javax.sql.DataSource;
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,14 +16,22 @@ import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -40,8 +50,8 @@ class GoogleDriveServiceTest {
     private Path localDatabasePath;
 
     @BeforeEach
-    void setUp() throws Exception {
-        localDatabasePath = Files.createTempDirectory("studysync-drive-test").resolve("studysync.mv.db");
+    void setUp(@TempDir Path tempDir) throws Exception {
+        localDatabasePath = tempDir.resolve("studysync.mv.db");
         Files.writeString(localDatabasePath, "initial");
 
         settings = new GoogleDriveSettings(
@@ -85,7 +95,7 @@ class GoogleDriveServiceTest {
         boolean uploaded = googleDriveService.uploadDatabaseSnapshot();
 
         assertEquals(false, uploaded);
-        verify(gateway, never()).uploadDatabaseToDrive(activeCredential);
+        verify(gateway, never()).uploadDatabaseToDrive(eq(activeCredential), any(Path.class));
     }
 
     @Test
@@ -193,7 +203,7 @@ class GoogleDriveServiceTest {
         DriveSyncStateStore.write(localDatabasePath,
                 new DriveSyncState(previousRemoteTime.toEpochMilli(), false));
         googleDriveService.markLocalDbDirty();
-        when(gateway.uploadDatabaseToDrive(activeCredential)).thenReturn(true);
+        when(gateway.uploadDatabaseToDrive(eq(activeCredential), any(Path.class))).thenReturn(true);
         when(gateway.getRemoteModifiedTime(activeCredential)).thenReturn(Optional.of(uploadedRemoteTime));
 
         boolean uploaded = googleDriveService.uploadDatabaseSnapshot();
@@ -203,6 +213,102 @@ class GoogleDriveServiceTest {
         assertEquals(uploadedRemoteTime.toEpochMilli(), state.remoteModifiedTimeEpochMillis());
         assertFalse(state.localChangesPending());
         assertFalse(googleDriveService.isLocalDbDirty());
+    }
+
+    @Test
+    void uploadDatabaseSnapshotStreamsImmutableCopyAndCleansUpTempFile() throws Exception {
+        Instant uploadedRemoteTime = Instant.now();
+        AtomicReference<Path> uploadedPath = new AtomicReference<>();
+        AtomicReference<String> uploadedContentDuringMutation = new AtomicReference<>();
+
+        when(gateway.uploadDatabaseToDrive(eq(activeCredential), any(Path.class))).thenAnswer(invocation -> {
+            Path snapshotPath = invocation.getArgument(1);
+            uploadedPath.set(snapshotPath);
+            // Simulate concurrent H2 writes to the live .mv.db while Drive upload is streaming.
+            Files.writeString(localDatabasePath, "concurrent-live-write");
+            uploadedContentDuringMutation.set(Files.readString(snapshotPath));
+            return true;
+        });
+        when(gateway.getRemoteModifiedTime(activeCredential)).thenReturn(Optional.of(uploadedRemoteTime));
+
+        boolean uploaded = googleDriveService.uploadDatabaseSnapshot();
+
+        assertTrue(uploaded);
+        assertNotNull(uploadedPath.get());
+        assertNotEquals(localDatabasePath, uploadedPath.get(),
+                "Drive upload must stream an immutable copy rather than the live H2 file");
+        assertEquals("initial", uploadedContentDuringMutation.get(),
+                "Concurrent writes to the live DB must not mutate the in-flight upload snapshot");
+        assertFalse(Files.exists(uploadedPath.get()),
+                "Temporary upload snapshot file must be deleted after upload finishes");
+    }
+
+    @Test
+    void checkSyncStatusReturnsUnknownWhenMetadataLookupFailsWithIoException() throws Exception {
+        Instant knownRemoteTime = Instant.now().minusSeconds(120);
+        DriveSyncStateStore.write(localDatabasePath, new DriveSyncState(knownRemoteTime.toEpochMilli(), true));
+        setPrivateField(googleDriveService, "localDbDirty", true);
+        when(gateway.getRemoteModifiedTime(activeCredential)).thenThrow(new IOException("network unreachable"));
+
+        GoogleDriveService.SyncStatus status = googleDriveService.checkSyncStatus();
+
+        assertEquals(GoogleDriveService.SyncStatus.UNKNOWN, status);
+    }
+
+    @Test
+    void preCancelledOAuthTokenAbortsImmediatelyWithoutLaunchingFlow() {
+        GoogleCredentialManager realManager = new GoogleCredentialManager(settings);
+        AtomicBoolean cancelledToken = new AtomicBoolean(true);
+
+        IOException thrown = assertThrows(IOException.class,
+                () -> realManager.authorizeInteractively(cancelledToken));
+        assertTrue(thrown.getMessage().contains("cancelled"));
+    }
+
+    @Test
+    void cancellationDuringAccountLookupDiscardsCredentialsBeforePublishingSignIn() throws Exception {
+        setPrivateField(googleDriveService, "activeCredential", null);
+        AtomicBoolean token = new AtomicBoolean();
+        CountDownLatch lookupStarted = new CountDownLatch(1);
+        CountDownLatch finishLookup = new CountDownLatch(1);
+        when(credentialManager.authorizeInteractively(token)).thenReturn(activeCredential);
+        when(gateway.fetchAccountEmail(activeCredential)).thenAnswer(invocation -> {
+            lookupStarted.countDown();
+            assertTrue(finishLookup.await(5, TimeUnit.SECONDS));
+            return Optional.of("test@example.com");
+        });
+
+        var signIn = CompletableFuture.supplyAsync(() -> googleDriveService.signInWithGoogle(token));
+        try {
+            assertTrue(lookupStarted.await(5, TimeUnit.SECONDS));
+            googleDriveService.cancelSignIn(token);
+            assertFalse(googleDriveService.isSignedIn());
+        } finally {
+            finishLookup.countDown();
+        }
+        assertFalse(signIn.get(5, TimeUnit.SECONDS));
+        assertFalse(googleDriveService.isSignedIn());
+        assertTrue(googleDriveService.getSignedInAccountEmail().isEmpty());
+        verify(credentialManager).clearStoredCredentials();
+    }
+
+    @Test
+    void signInCanRetryAfterCancellationBetweenAuthorizationAndAccountLookup() throws Exception {
+        setPrivateField(googleDriveService, "activeCredential", null);
+        AtomicBoolean token = new AtomicBoolean();
+        when(credentialManager.authorizeInteractively(any())).thenAnswer(invocation -> {
+            googleDriveService.cancelSignIn();
+            return activeCredential;
+        }).thenReturn(activeCredential);
+        when(gateway.fetchAccountEmail(activeCredential)).thenReturn(Optional.of("test@example.com"));
+
+        assertFalse(googleDriveService.signInWithGoogle(token));
+        assertTrue(token.get());
+        verify(credentialManager).clearStoredCredentials();
+        verify(gateway, never()).fetchAccountEmail(any());
+        assertTrue(googleDriveService.signInWithGoogle());
+        assertTrue(googleDriveService.isSignedIn());
+        assertEquals(Optional.of("test@example.com"), googleDriveService.getSignedInAccountEmail());
     }
 
     @Test

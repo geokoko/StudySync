@@ -126,8 +126,9 @@ class PhaseThreePanelsTest {
             @SuppressWarnings("unchecked")
             ListView<DailyReflection> feedList =
                     (ListView<DailyReflection>) ReflectionTestUtils.getField(holder[0], "feedList");
-            assertEquals(1, feedList.getSelectionModel().getSelectedIndex());
-            assertEquals(apr13, feedList.getSelectionModel().getSelectedItem().getDate());
+            assertTrue(feedList.getStyleClass().contains("diary-feed-list"));
+            assertEquals(-1, feedList.getSelectionModel().getSelectedIndex(),
+                    "Read mode scrolls to the open date without selecting a ListCell");
         });
     }
 
@@ -290,12 +291,15 @@ class PhaseThreePanelsTest {
                         openedModals::add, openedModals::clear,
                         null, null, null, prefs, AppNavigator.noOp(), true);
 
-                // SplitPane restored divider from UiPreferences and persists updates
+                // SplitPane restored divider from UiPreferences; moving divider avoids live disk churn
+                // and persists cleanly when saveLayoutPreferences() is called.
                 SplitPane split = nodes(panel).stream()
                         .filter(SplitPane.class::isInstance).map(SplitPane.class::cast)
                         .findFirst().orElseThrow();
                 assertEquals(0.62, split.getDividerPositions()[0], 0.02);
                 split.setDividerPositions(0.48);
+                assertEquals(0.62, prefs.getDividerPosition(UiPreferences.DIVIDER_PLANNER, 0.56), 0.02);
+                panel.saveLayoutPreferences();
                 assertEquals(0.48, prefs.getDividerPosition(UiPreferences.DIVIDER_PLANNER, 0.56), 0.02);
 
                 // Autosaving reflection flushes via flushPendingChanges() without blocking modal
@@ -462,7 +466,7 @@ class PhaseThreePanelsTest {
 
         CountDownLatch authStarted = new CountDownLatch(1);
         CountDownLatch releaseAuth = new CountDownLatch(1);
-        when(driveService.signInWithGoogle()).thenAnswer(invocation -> {
+        when(driveService.signInWithGoogle(any())).thenAnswer(invocation -> {
             authStarted.countDown();
             releaseAuth.await(5, TimeUnit.SECONDS);
             return false;
@@ -520,12 +524,20 @@ class PhaseThreePanelsTest {
             Button signIn = (Button) ReflectionTestUtils.getField(asyncPanel[0], "driveSignInButton");
             Label status = (Label) ReflectionTestUtils.getField(asyncPanel[0], "driveActionStatusLabel");
             cancelBtn.fire();
-            verify(driveService).cancelSignIn();
+            verify(driveService).cancelSignIn(any());
+            assertTrue(signIn.isDisabled(), "Sign-in stays disabled while the cancelled worker unwinds");
+            assertEquals("Cancelling Google sign-in…", status.getText());
+        });
+        releaseAuth.countDown();
+        Thread.sleep(150);
+        onFx(() -> {
+            Button cancelBtn = (Button) ReflectionTestUtils.getField(asyncPanel[0], "driveCancelSignInButton");
+            Button signIn = (Button) ReflectionTestUtils.getField(asyncPanel[0], "driveSignInButton");
+            Label status = (Label) ReflectionTestUtils.getField(asyncPanel[0], "driveActionStatusLabel");
             assertFalse(cancelBtn.isVisible());
             assertFalse(signIn.isDisabled());
             assertEquals("Google sign-in cancelled.", status.getText());
         });
-        releaseAuth.countDown();
     }
 
     private static DailyReflection reflection(LocalDate date, String text) {

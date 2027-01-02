@@ -1292,8 +1292,10 @@ class StudyServicePersistenceTest {
         reset(googleDriveService);
 
         // The task update runs, then fails, inside the same transaction as the goal changes.
+        CategoryService categories = mock(CategoryService.class);
+        when(categories.categoryExists("Study")).thenReturn(true);
         TaskService failingTasks = org.mockito.Mockito.spy(
-                new TaskService(mock(CategoryService.class), googleDriveService, dateTimeService));
+                new TaskService(categories, googleDriveService, dateTimeService));
         org.mockito.Mockito.doAnswer(invocation -> {
             invocation.callRealMethod();
             throw new IllegalStateException("disk full");
@@ -1471,6 +1473,98 @@ class StudyServicePersistenceTest {
         assertTrue(studyService.clearOffDay(holiday));
         assertFalse(studyService.clearOffDay(holiday));
         assertTrue(studyService.getOffDayLabel(holiday).isEmpty());
+    }
+
+    @Test
+    void updateAndCompleteTaskRollsBackFieldEditsWhenCompletionFailsInsideTransaction() {
+        LocalDate today = dateTimeService.getCurrentDate();
+        Task task = new Task("tx-task", "Original title", "", "Study", new TaskPriority(2),
+                today.plusDays(2), TaskStatus.OPEN, 0).save();
+        studyService.addStudyGoal("Pending goal", today, task.getId());
+        Task beforeCall = Task.findById(task.getId()).orElseThrow();
+        TaskStatus statusBefore = beforeCall.getStatus();
+
+        CategoryService categories = mock(CategoryService.class);
+        when(categories.categoryExists("Study")).thenReturn(true);
+        TaskService failingTasks = org.mockito.Mockito.spy(
+                new TaskService(categories, googleDriveService, dateTimeService));
+        org.mockito.Mockito.doAnswer(invocation -> {
+            invocation.callRealMethod();
+            throw new IllegalStateException("simulated failure during completion");
+        }).when(failingTasks).updateTaskStatus(any(), any());
+
+        TransactionProxyFactoryBean proxy = new TransactionProxyFactoryBean();
+        proxy.setTarget(new StudyService(googleDriveService, dateTimeService, failingTasks));
+        proxy.setTransactionManager(new DataSourceTransactionManager(dataSource));
+        Properties attributes = new Properties();
+        attributes.setProperty("*", "PROPAGATION_REQUIRED");
+        proxy.setTransactionAttributes(attributes);
+        proxy.afterPropertiesSet();
+        StudyService transactional = (StudyService) proxy.getObject();
+
+        StudyService.PendingTaskGoals pending = transactional.previewPendingGoalsForCompletion(beforeCall);
+        TaskUpdate rename = new TaskUpdate("Renamed title", "", "Study", new TaskPriority(2),
+                today.plusDays(2), null, null, null, null, "", "", null, "", null, null);
+
+        assertThrows(IllegalStateException.class, () -> transactional.updateAndCompleteTask(
+                beforeCall, rename, pending, StudyService.PendingGoalChoice.MARK_TODAY_DONE));
+
+        Task reloaded = Task.findById(task.getId()).orElseThrow();
+        assertEquals("Original title", reloaded.getTitle(),
+                "Field edits made before completion failure must roll back atomically");
+        assertEquals(statusBefore, reloaded.getStatus());
+        StudyGoal reloadedGoal = studyService.getGoalsForDate(today).getFirst();
+        assertEquals(StudyGoal.AttemptOutcome.PENDING, reloadedGoal.getAttemptOutcome());
+    }
+
+    @Test
+    void saveActiveSessionTextDoesNotWriteDurationMinutesOrResurrectDeletedSession() {
+        StudySession active = studyService.startStudySession();
+        active.setStartTime(LocalDateTime.now().minusMinutes(25));
+        active.save();
+
+        studyService.saveActiveSessionText(active, "Working on chapter 4");
+
+        StudySession saved = StudySession.findById(active.getId()).orElseThrow();
+        assertEquals("Working on chapter 4", saved.getSessionText());
+        assertEquals(0, saved.getDurationMinutes(),
+                "Autosaving live notes on an active session must not persist partial duration_minutes");
+
+        studyService.deleteStudySession(active.getId());
+        assertTrue(StudySession.findById(active.getId()).isEmpty());
+
+        studyService.saveActiveSessionText(active, "Stale autosave after deletion");
+        assertTrue(StudySession.findById(active.getId()).isEmpty(),
+                "Saving notes for a deleted session must not resurrect it via MERGE");
+
+        assertThrows(ValidationException.class,
+                () -> studyService.endStudySession(active, new StudySessionEnd(4, "Late end")));
+        assertTrue(StudySession.findById(active.getId()).isEmpty(),
+                "Ending a deleted session must not resurrect it via MERGE");
+    }
+
+    @Test
+    void rolledBackOverdueSweepDoesNotHideOverdueAttemptsFromSubsequentReads() {
+        LocalDate today = dateTimeService.getCurrentDate();
+        LocalDate yesterday = today.minusDays(1);
+        StudyGoal overdue = new StudyGoal("Yesterday pending goal");
+        overdue.setDate(yesterday);
+        overdue.save();
+
+        DataSourceTransactionManager txManager = new DataSourceTransactionManager(dataSource);
+        TransactionTemplate txTemplate = new TransactionTemplate(txManager);
+        txTemplate.executeWithoutResult(status -> {
+            studyService.getGoalsForDate(today);
+            status.setRollbackOnly();
+        });
+
+        // After rollback, the attempt is still PENDING in H2; the next read must still sweep it to MISSED.
+        assertEquals(StudyGoal.AttemptOutcome.PENDING,
+                StudyGoal.findById(overdue.getId()).orElseThrow().getAttemptOutcome());
+
+        studyService.getGoalsForDate(today);
+        assertEquals(StudyGoal.AttemptOutcome.MISSED,
+                StudyGoal.findById(overdue.getId()).orElseThrow().getAttemptOutcome());
     }
 
     private void createOffDaysTable() {

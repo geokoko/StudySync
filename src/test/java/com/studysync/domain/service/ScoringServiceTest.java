@@ -118,26 +118,51 @@ class ScoringServiceTest {
         for (int minutes : new int[] {-30, -1, 0, 5, 20, 45, 61, 90, 121, 239, 240, 600}) {
             for (int focus = 1; focus <= 5; focus++) {
                 for (boolean completed : new boolean[] {true, false}) {
-                    jdbcTemplate.update("""
-                            INSERT INTO study_sessions (id, date, duration_minutes, focus_level, completed)
-                            VALUES (?, ?, ?, ?, ?)
-                            """, "points-" + rows++, today, minutes, focus, completed);
+                    for (boolean active : new boolean[] {false, true}) {
+                        jdbcTemplate.update("""
+                                INSERT INTO study_sessions (id, date, duration_minutes, focus_level, completed, is_active)
+                                VALUES (?, ?, ?, ?, ?, ?)
+                                """, "points-" + rows++, today, minutes, focus, completed, active);
+                    }
                 }
             }
         }
         jdbcTemplate.execute(recompute.group());
 
         List<Integer> checked = jdbcTemplate.query(
-                "SELECT duration_minutes, focus_level, completed, points_earned FROM study_sessions",
+                "SELECT duration_minutes, focus_level, completed, is_active, points_earned FROM study_sessions",
                 (rs, i) -> {
                     int minutes = rs.getInt(1);
                     int focus = rs.getInt(2);
                     boolean completed = rs.getBoolean(3);
-                    assertEquals(StudySession.calculatePoints(minutes, focus, completed), rs.getInt(4),
-                            "minutes=" + minutes + " focus=" + focus + " completed=" + completed);
+                    boolean active = rs.getBoolean(4);
+                    assertEquals(StudySession.calculatePoints(minutes, focus, completed, active), rs.getInt(5),
+                            "minutes=" + minutes + " focus=" + focus + " completed=" + completed + " active=" + active);
                     return minutes;
                 });
         assertEquals(rows, checked.size());
+    }
+
+    @Test
+    void activeRunningSessionsDoNotCountTowardScoresOrStreak() {
+        jdbcTemplate.update("""
+                INSERT INTO study_sessions (id, date, duration_minutes, focus_level, completed, is_active, points_earned)
+                VALUES (?, ?, ?, ?, FALSE, TRUE, ?)
+                """, "active-legacy", today, 45, 5, 31);
+
+        ScoreBreakdown dayScore = scoringService.scoreForDate(today);
+        ScoreBreakdown batchScore = scoringService.scoreByDate(today, today).get(today);
+        ScoreBreakdown windowScore = scoringService.scoreForWindow(30);
+        ScoringService.ProfileSnapshot snapshot = scoringService.loadProfileSnapshot(30);
+
+        assertEquals(0, dayScore.sessions());
+        assertEquals(0, dayScore.minutes());
+        assertEquals(0, dayScore.sessionPoints());
+        assertEquals(dayScore, batchScore);
+        assertEquals(0, windowScore.sessions());
+        assertEquals(0, snapshot.score().sessions());
+        assertEquals(0, snapshot.streak());
+        assertEquals(0, scoringService.getStudyStreak());
     }
 
     @Test

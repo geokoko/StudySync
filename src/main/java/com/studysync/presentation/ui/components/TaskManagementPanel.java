@@ -73,6 +73,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
     private final VBox taskDetails = new VBox(12);
     private final ScrollPane listScroll;
     private final ScrollPane detailScroll;
+    private final SplitPane mainSplitPane;
     private final Set<TaskListAgenda.Section> expandedSections = EnumSet.noneOf(TaskListAgenda.Section.class);
     private final Set<String> listedTaskIds = new LinkedHashSet<>();
     private final Set<String> checkedIds = new LinkedHashSet<>();
@@ -91,6 +92,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
     private CheckBox selectListed;
     private Button deleteSelected;
     private boolean refreshingCategories;
+    private boolean suppressingFilterEvents;
 
     public TaskManagementPanel(TaskService taskService, CategoryService categoryService,
                                StudyService studyService, HostServices hostServices,
@@ -146,20 +148,13 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         detailScroll = scrollPane(taskDetails);
         detailScroll.setMinWidth(300);
         detailScroll.setPrefWidth(440);
-        SplitPane split = new SplitPane(listScroll, detailScroll);
-        split.getStyleClass().add("transparent-bg");
+        mainSplitPane = new SplitPane(listScroll, detailScroll);
+        mainSplitPane.getStyleClass().add("transparent-bg");
         double initialDivider = uiPreferences != null
                 ? uiPreferences.getDividerPosition(UiPreferences.DIVIDER_TASKS, 0.58) : 0.58;
-        split.setDividerPositions(initialDivider);
-        if (uiPreferences != null && !split.getDividers().isEmpty()) {
-            split.getDividers().getFirst().positionProperty().addListener((obs, oldPos, newPos) -> {
-                if (newPos != null) {
-                    uiPreferences.setDividerPosition(UiPreferences.DIVIDER_TASKS, newPos.doubleValue());
-                }
-            });
-        }
+        mainSplitPane.setDividerPositions(initialDivider);
         SplitPane.setResizableWithParent(detailScroll, false);
-        setCenter(split);
+        setCenter(mainSplitPane);
         if (loadImmediately) {
             refreshData();
         }
@@ -204,12 +199,16 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         searchField.setPromptText("Search tasks…");
         searchField.setAccessibleText("Search tasks");
         searchField.setPrefWidth(220);
-        searchField.textProperty().addListener((obs, before, after) -> searchDebounce.playFromStart());
+        searchField.textProperty().addListener((obs, before, after) -> {
+            if (!suppressingFilterEvents) {
+                searchDebounce.playFromStart();
+            }
+        });
         categoryFilter = new ComboBox<>();
         categoryFilter.setAccessibleText("Category filter");
         categoryFilter.setPrefWidth(160);
         categoryFilter.setOnAction(e -> {
-            if (!refreshingCategories) rebuildTaskList();
+            if (!refreshingCategories && !suppressingFilterEvents) rebuildTaskList();
         });
 
         ToggleGroup filterGroup = new ToggleGroup();
@@ -232,7 +231,9 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
                 return;
             }
             quickFilter = (QuickFilter) newToggle.getUserData();
-            rebuildTaskList();
+            if (!suppressingFilterEvents) {
+                rebuildTaskList();
+            }
         });
 
         selectListed = new CheckBox("Select listed tasks");
@@ -400,25 +401,31 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
             return;
         }
         if (!listedTaskIds.contains(taskId)) {
+            suppressingFilterEvents = true;
+            try {
+                searchDebounce.stop();
+                if (searchField != null && !searchField.getText().isEmpty()) {
+                    searchField.clear();
+                }
+                if (categoryFilter != null && !"All".equals(categoryFilter.getValue())) {
+                    refreshingCategories = true;
+                    try {
+                        categoryFilter.setValue("All");
+                    } finally {
+                        refreshingCategories = false;
+                    }
+                }
+                if (quickFilter != QuickFilter.ALL) {
+                    quickFilter = QuickFilter.ALL;
+                    ToggleButton allBtn = quickFilterButtons.get(QuickFilter.ALL);
+                    if (allBtn != null) {
+                        allBtn.setSelected(true);
+                    }
+                }
+            } finally {
+                suppressingFilterEvents = false;
+            }
             searchDebounce.stop();
-            if (searchField != null && !searchField.getText().isEmpty()) {
-                searchField.clear();
-            }
-            if (categoryFilter != null && !"All".equals(categoryFilter.getValue())) {
-                refreshingCategories = true;
-                try {
-                    categoryFilter.setValue("All");
-                } finally {
-                    refreshingCategories = false;
-                }
-            }
-            if (quickFilter != QuickFilter.ALL) {
-                quickFilter = QuickFilter.ALL;
-                ToggleButton allBtn = quickFilterButtons.get(QuickFilter.ALL);
-                if (allBtn != null) {
-                    allBtn.setSelected(true);
-                }
-            }
             rebuildTaskList();
         }
         // If the task lives inside a collapsed section, expand it lazily so its row exists.
@@ -455,19 +462,32 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         if (listScroll == null || row == null) {
             return;
         }
+        if (!scrollRowIntoViewNow(row)) {
+            javafx.application.Platform.runLater(() -> scrollRowIntoViewNow(row));
+        }
+    }
+
+    private boolean scrollRowIntoViewNow(Node row) {
+        if (listScroll == null || row == null) {
+            return true;
+        }
         taskList.applyCss();
         taskList.layout();
         double contentHeight = taskList.getBoundsInLocal().getHeight();
         double viewportHeight = listScroll.getViewportBounds().getHeight();
-        if (contentHeight <= viewportHeight || viewportHeight <= 0) {
-            return;
+        if (viewportHeight <= 0) {
+            return false;
+        }
+        if (contentHeight <= viewportHeight) {
+            return true;
         }
         Bounds rowBounds = taskList.sceneToLocal(row.localToScene(row.getBoundsInLocal()));
         if (rowBounds == null) {
-            return;
+            return true;
         }
         double targetY = Math.max(0, Math.min(contentHeight - viewportHeight, rowBounds.getMinY() - 24));
         listScroll.setVvalue(targetY / (contentHeight - viewportHeight));
+        return true;
     }
 
     private void moveSelectionBy(int delta) {
@@ -645,13 +665,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
                 open.setWrapText(true);
                 open.setMaxWidth(Double.MAX_VALUE);
                 open.setTooltip(new Tooltip(link.url()));
-                open.setOnAction(e -> {
-                    try {
-                        hostServices.showDocument(TaskService.validateLinkUrl(link.url()));
-                    } catch (Exception ex) {
-                        showTaskError(ex);
-                    }
-                });
+                open.setOnAction(e -> openValidatedLink(link.url()));
                 taskDetails.getChildren().add(open);
             }
         } catch (Exception ex) {
@@ -777,7 +791,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
             Label empty = new Label("No attempts have been planned for this task yet.");
             empty.setWrapText(true);
             TaskStyleUtils.fontNormal(empty, 12);
-            TaskStyleUtils.textColor(empty, "#7f8c8d");
+            TaskStyleUtils.textColor(empty, TaskStyleUtils.COLOR_MUTED);
             pane.getChildren().add(empty);
             return;
         }
@@ -1085,12 +1099,13 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         cancelBtn.setOnAction(e -> closeModal.run());
 
         planBtn.setOnAction(e -> {
-            LocalDate plannedDate = datePicker.getValue();
-            if (plannedDate == null) {
-                showInlineError(form, "Planned date is required.");
-                return;
-            }
             try {
+                TaskStyleUtils.commitDatePicker(datePicker);
+                LocalDate plannedDate = datePicker.getValue();
+                if (plannedDate == null) {
+                    showInlineError(form, "Planned date is required.");
+                    return;
+                }
                 boolean created = studyService.planGoalAttempt(goal.getId(), plannedDate,
                         checklist == null ? null : checklist.value());
                 if (!created) {
@@ -1335,7 +1350,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
             }
         });
         TaskLinksEditor linksEditor = new TaskLinksEditor(isNew ? List.of() : taskService.getTaskLinks(existingTask),
-                url -> hostServices.showDocument(TaskService.validateLinkUrl(url)), this::showTaskError);
+                this::openValidatedLink, this::showTaskError);
 
         // Category
         ComboBox<TaskCategory> catCombo = new ComboBox<>();
@@ -1436,7 +1451,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         Label recurrenceEndHint = new Label("The last day this task repeats. Separate from the deadline, "
                 + "which is when the task itself is due.");
         TaskStyleUtils.fontNormal(recurrenceEndHint, 10);
-        TaskStyleUtils.textColor(recurrenceEndHint, "#7f8c8d");
+        TaskStyleUtils.textColor(recurrenceEndHint, TaskStyleUtils.COLOR_MUTED);
         recurrenceEndHint.setWrapText(true);
 
         recurringOptions.getChildren().addAll(new Label("Repeat every:"), intervalRow,
@@ -1446,7 +1461,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
 
         Label deadlineHint = new Label("");
         TaskStyleUtils.fontNormal(deadlineHint, 10);
-        TaskStyleUtils.textColor(deadlineHint, "#7f8c8d");
+        TaskStyleUtils.textColor(deadlineHint, TaskStyleUtils.COLOR_MUTED);
         deadlineHint.setWrapText(true);
         deadlineHint.setVisible(false);
         deadlineHint.setManaged(false);
@@ -1523,6 +1538,11 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
             }
 
             try {
+                TaskStyleUtils.commitDatePicker(deadlinePicker);
+                if (recurringCheck.isSelected()) {
+                    TaskStyleUtils.commitDatePicker(startDatePicker);
+                    TaskStyleUtils.commitDatePicker(recurrenceEndPicker);
+                }
                 Integer estimate = estimateField.getText().isBlank() ? null : Integer.valueOf(estimateField.getText().trim());
                 if (estimate != null && estimate < 0) {
                     showInlineError(form, "Estimated hours must be a whole number, zero or greater.");
@@ -1545,6 +1565,14 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
                     TaskStatus requestedStatus = statusCombo.getValue() == existingTask.getStatus()
                             ? null : statusCombo.getValue();
                     if (requestedStatus == TaskStatus.COMPLETED) {
+                        boolean parentChanged = !Objects.equals(nvl(existingTask.getParentId()), parentId);
+                        boolean recurrenceChanged = !nvl(existingTask.getRecurringPattern()).equals(recurPattern)
+                                || !Objects.equals(existingTask.getStartDate(), startDate)
+                                || !Objects.equals(existingTask.getRecurrenceEndDate(), recurrenceEnd);
+                        if (parentChanged || recurrenceChanged) {
+                            showInlineError(form, "Save parent or recurrence changes before marking this task completed.");
+                            return;
+                        }
                         TaskUpdate updateWithoutCompletion = new TaskUpdate(title, descArea.getText().trim(),
                                 cat.name(), new TaskPriority(prio),
                                 deadlinePicker.getValue(), recurPattern, startDate, recurrenceEnd,
@@ -1678,7 +1706,7 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
         err.setGraphic(TaskStyleUtils.iconLabel("\u26A0", 12));
         err.setUserData("error-label");
         TaskStyleUtils.fontNormal(err, 12);
-        TaskStyleUtils.textColor(err, "#e74c3c");
+        TaskStyleUtils.textColor(err, TaskStyleUtils.COLOR_DANGER);
         err.setWrapText(true);
         form.getChildren().add(Math.max(0, form.getChildren().size() - 1), err);
         for (Node node = form.getParent(); node != null; node = node.getParent()) {
@@ -1992,6 +2020,16 @@ public class TaskManagementPanel extends BorderPane implements RefreshablePanel 
             Button retry = new Button("Retry");
             retry.setOnAction(e -> refreshData());
             taskList.getChildren().addAll(error, retry);
+        }
+    }
+
+    @Override
+    public void saveLayoutPreferences() {
+        if (uiPreferences != null && mainSplitPane != null && !mainSplitPane.getDividers().isEmpty()) {
+            double pos = mainSplitPane.getDividers().getFirst().getPosition();
+            if (Double.isFinite(pos) && pos > 0.05 && pos < 0.95) {
+                uiPreferences.setDividerPosition(UiPreferences.DIVIDER_TASKS, pos);
+            }
         }
     }
 

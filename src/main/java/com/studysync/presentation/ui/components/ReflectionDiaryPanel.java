@@ -248,9 +248,9 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
         exportButton.getStyleClass().add("btn-purple");
         MenuItem exportOne = new MenuItem("This entry…");
         exportOne.setOnAction(e -> exportEntry());
-        MenuItem exportAll = new MenuItem("All shown entries…");
-        exportAll.setOnAction(e -> exportAll());
-        exportButton.getItems().addAll(exportOne, exportAll);
+        MenuItem exportAllItem = new MenuItem("All shown entries…");
+        exportAllItem.setOnAction(e -> exportAll(exportAllItem));
+        exportButton.getItems().addAll(exportOne, exportAllItem);
 
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
@@ -273,7 +273,7 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
         updateFeedPlaceholder();
         feedList.setCellFactory(view -> new FeedCell());
         feedList.setPlaceholder(feedPlaceholder);
-        feedList.getStyleClass().add("transparent-bg");
+        feedList.getStyleClass().addAll("transparent-bg", "diary-feed-list");
         feedList.setVisible(false);
         feedList.setManaged(false);
 
@@ -374,17 +374,16 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
     }
 
     private void scrollFeedToOpenDate() {
+        feedList.getSelectionModel().clearSelection();
         if (openDate == null) {
             return;
         }
         for (int i = 0; i < matches.size(); i++) {
             if (openDate.equals(matches.get(i).getDate())) {
-                feedList.getSelectionModel().select(i);
                 feedList.scrollTo(i);
                 return;
             }
         }
-        feedList.getSelectionModel().clearSelection();
     }
 
     private void updateFeedPlaceholder() {
@@ -420,6 +419,7 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
         }
         Path destination = target.toPath();
         String payload = endWithNewline(text);
+        LocalDate startedOnDate = openDate;
         report("Exporting…", TaskStyleUtils.COLOR_MUTED);
         CompletableFuture.runAsync(() -> {
             try {
@@ -431,16 +431,10 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
             if (error != null) {
                 Throwable cause = error.getCause() != null ? error.getCause() : error;
                 String msg = "Export failed: " + cause.getMessage();
-                report(msg, TaskStyleUtils.COLOR_DANGER);
-                if (toastHost != null) {
-                    toastHost.error(msg);
-                }
+                reportExportOutcome(startedOnDate, msg, TaskStyleUtils.COLOR_DANGER, true);
             } else {
                 String msg = "Exported to " + target.getName();
-                report(msg, TaskStyleUtils.COLOR_SUCCESS);
-                if (toastHost != null) {
-                    toastHost.success(msg);
-                }
+                reportExportOutcome(startedOnDate, msg, TaskStyleUtils.COLOR_SUCCESS, false);
             }
         }));
     }
@@ -449,14 +443,27 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
      * Writes every entry the search currently shows into a folder, one
      * {@code YYYY-MM-DD.md} per day — an Obsidian vault of daily notes.
      */
-    private void exportAll() {
+    private void exportAll(MenuItem action) {
         if (!flush()) return;
-        List<DailyReflection> exportable = new ArrayList<>(matches);
-        if (exportable.isEmpty()) {
-            report("No entries to export", TaskStyleUtils.COLOR_MUTED);
-            return;
-        }
+        LocalDate startedOnDate = openDate;
+        action.setDisable(true);
+        resolveExportableEntries().whenComplete((exportable, error) -> Platform.runLater(() -> {
+            action.setDisable(false);
+            if (error != null) {
+                Throwable cause = error.getCause() != null ? error.getCause() : error;
+                reportExportOutcome(startedOnDate, "Export failed: " + cause.getMessage(),
+                        TaskStyleUtils.COLOR_DANGER, true);
+            } else if (exportable.isEmpty()) {
+                if (!reflectionEditor.isDirty() && openDate.equals(startedOnDate)) {
+                    report("No entries to export", TaskStyleUtils.COLOR_MUTED);
+                }
+            } else {
+                chooseExportFolder(exportable);
+            }
+        }));
+    }
 
+    private void chooseExportFolder(List<DailyReflection> exportable) {
         DirectoryChooser chooser = new DirectoryChooser();
         chooser.setTitle("Export " + exportable.size() + " reflections to folder");
         File folder = chooser.showDialog(getScene() == null ? null : getScene().getWindow());
@@ -492,33 +499,51 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
         exportAllToFolder(exportable, folder.toPath());
     }
 
+    /** Capture the filter on the FX thread before loading fresh persisted entries on a worker. */
+    CompletableFuture<List<DailyReflection>> resolveExportableEntries() {
+        String query = searchField.getText();
+        return CompletableFuture.supplyAsync(() -> {
+            List<DailyReflection> all = studyService.getAllDailyReflections();
+            return all == null ? List.of() : all.stream()
+                    .filter(entry -> matchesSearchQuery(entry, query))
+                    .toList();
+        }, backgroundExecutor);
+    }
+
     void exportAllToFolder(List<DailyReflection> exportable, Path targetFolder) {
-        report("Exporting " + exportable.size() + " entries…", TaskStyleUtils.COLOR_MUTED);
+        LocalDate startedOnDate = openDate;
+        if (!reflectionEditor.isDirty()) {
+            report("Exporting " + exportable.size() + " entries…", TaskStyleUtils.COLOR_MUTED);
+        }
         CompletableFuture.supplyAsync(() -> writeExportFiles(exportable, targetFolder), backgroundExecutor)
                 .whenComplete((result, error) -> Platform.runLater(() -> {
                     if (error != null) {
                         Throwable cause = error.getCause() != null ? error.getCause() : error;
                         String msg = "Export failed: " + cause.getMessage();
-                        report(msg, TaskStyleUtils.COLOR_DANGER);
-                        if (toastHost != null) {
-                            toastHost.error(msg);
-                        }
+                        reportExportOutcome(startedOnDate, msg, TaskStyleUtils.COLOR_DANGER, true);
                     } else if (result.errorMessage() != null) {
                         String msg = "Stopped after " + result.written() + " entries: " + result.errorMessage();
-                        report(msg, TaskStyleUtils.COLOR_DANGER);
-                        if (toastHost != null) {
-                            toastHost.error(msg);
-                        }
+                        reportExportOutcome(startedOnDate, msg, TaskStyleUtils.COLOR_DANGER, true);
                     } else {
                         String folderName = targetFolder.getFileName() != null
                                 ? targetFolder.getFileName().toString() : targetFolder.toString();
                         String msg = "Exported " + result.written() + " entries to " + folderName;
-                        report(msg, TaskStyleUtils.COLOR_SUCCESS);
-                        if (toastHost != null) {
-                            toastHost.success(msg);
-                        }
+                        reportExportOutcome(startedOnDate, msg, TaskStyleUtils.COLOR_SUCCESS, false);
                     }
                 }));
+    }
+
+    private void reportExportOutcome(LocalDate startedOnDate, String message, String color, boolean isError) {
+        if (toastHost != null) {
+            if (isError) {
+                toastHost.error(message);
+            } else {
+                toastHost.success(message);
+            }
+        }
+        if (!reflectionEditor.isDirty() && java.util.Objects.equals(openDate, startedOnDate)) {
+            report(message, color);
+        }
     }
 
     private record ExportResult(int written, String errorMessage) {
@@ -566,13 +591,19 @@ public class ReflectionDiaryPanel extends BorderPane implements RefreshablePanel
 
     private void applyFilter(String query) {
         String needle = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
-        matches.setPredicate(needle.isEmpty() ? null : entry -> {
-            String text = entry.getReflectionText();
-            return (text != null && text.toLowerCase(Locale.ROOT).contains(needle))
-                    || entry.getDate().format(LIST_FORMAT).toLowerCase(Locale.ROOT).contains(needle);
-        });
+        matches.setPredicate(needle.isEmpty() ? null : entry -> matchesSearchQuery(entry, needle));
         updateFeedPlaceholder();
         syncSelection();
+    }
+
+    private static boolean matchesSearchQuery(DailyReflection entry, String query) {
+        String needle = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        if (needle.isEmpty()) {
+            return true;
+        }
+        String text = entry.getReflectionText();
+        return (text != null && text.toLowerCase(Locale.ROOT).contains(needle))
+                || entry.getDate().format(LIST_FORMAT).toLowerCase(Locale.ROOT).contains(needle);
     }
 
     /** Highlights the open day in the list without re-triggering navigation. */

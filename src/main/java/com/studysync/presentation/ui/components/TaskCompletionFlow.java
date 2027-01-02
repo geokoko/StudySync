@@ -107,7 +107,7 @@ public final class TaskCompletionFlow {
             }
             return;
         }
-        showDialog(task, displayTitle, updateWithoutCompletion, subtasks, pending, tasksById, notice, onCompleted);
+        showDialog(task, displayTitle, updateWithoutCompletion, subtasks, pending, tasksById, notice, onCompleted, onError);
     }
 
     private void executeCompletion(Task task, TaskUpdate updateWithoutCompletion,
@@ -122,7 +122,8 @@ public final class TaskCompletionFlow {
 
     private void showDialog(Task task, String displayTitle, TaskUpdate updateWithoutCompletion,
                             TaskService.CompletionPreview subtasks, StudyService.PendingTaskGoals pending,
-                            Map<String, Task> tasksById, String notice, Runnable onCompleted) {
+                            Map<String, Task> tasksById, String notice, Runnable onCompleted,
+                            Consumer<String> onError) {
         VBox content = new VBox(12);
         content.setPadding(new Insets(20));
         content.getStyleClass().add("modal-content");
@@ -208,7 +209,7 @@ public final class TaskCompletionFlow {
                     // Replace the stale confirmation modal with fresh today/later choices.
                     dismissModal();
                     startCompletion(task, displayTitle, updateWithoutCompletion, tasksById,
-                            ex.getMessage(), onCompleted, null);
+                            ex.getMessage(), onCompleted, onError);
                     return;
                 }
                 error.setText("Could not complete task: " + ex.getMessage());

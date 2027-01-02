@@ -11,15 +11,18 @@ import javax.sql.DataSource;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * High-level service exposed to the rest of the application for Google sign-in and Drive synchronization.
@@ -44,9 +47,11 @@ public class GoogleDriveService {
     private final Object checkpointExecutionLock = new Object();
     private ScheduledFuture<?> pendingCheckpoint;
     private long checkpointScheduleGeneration = 0L;
-    private boolean checkpointShutdown = false;
-    private Credential activeCredential;
-    private String cachedAccountEmail;
+    private volatile boolean checkpointShutdown = false;
+    private volatile Credential activeCredential;
+    private volatile String cachedAccountEmail;
+    private final Object signInLock = new Object();
+    private AtomicBoolean activeSignInToken;
 
     /** Tracks whether the local DB has been modified since the last upload to Drive. */
     private volatile boolean localDbDirty = false;
@@ -149,28 +154,79 @@ public class GoogleDriveService {
     }
 
     public synchronized boolean signInWithGoogle() {
+        return signInWithGoogle(new AtomicBoolean(false));
+    }
+
+    /**
+     * Runs interactive Google OAuth sign-in controlled by a per-attempt {@code cancelToken}
+     * created before dispatching onto a worker thread so early cancellations before the worker
+     * starts are never lost.
+     */
+    public synchronized boolean signInWithGoogle(AtomicBoolean cancelToken) {
         if (!isIntegrationEnabled()) {
             return false;
         }
-        try {
-            Credential credential = credentialManager.authorizeInteractively();
-            if (credential == null) {
+        AtomicBoolean token = cancelToken != null ? cancelToken : new AtomicBoolean(false);
+        synchronized (signInLock) {
+            if (token.get()) {
                 return false;
             }
-            this.activeCredential = credential;
-            this.cachedAccountEmail = gateway.fetchAccountEmail(credential).orElse(null);
+            activeSignInToken = token;
+        }
+        Credential credential = null;
+        try {
+            credential = credentialManager.authorizeInteractively(token);
+            if (credential == null || token.get()) {
+                return false;
+            }
+            String email = gateway.fetchAccountEmail(credential).orElse(null);
+            synchronized (signInLock) {
+                if (token.get()) {
+                    return false;
+                }
+                cachedAccountEmail = email;
+                activeCredential = credential;
+                activeSignInToken = null;
+            }
             logger.info("Authenticated StudySync user with Google account {}", cachedAccountEmail);
             return true;
         } catch (IOException e) {
-            logger.error("Google sign-in failed: {}", e.getMessage());
+            if (token.get()) {
+                logger.info("Google sign-in cancelled by user");
+            } else {
+                logger.error("Google sign-in failed: {}", e.getMessage());
+            }
             return false;
+        } finally {
+            boolean discard;
+            synchronized (signInLock) {
+                discard = activeSignInToken != null && credential != null;
+                activeSignInToken = null;
+            }
+            // Google's client persists the credential before the account lookup finishes.
+            if (discard) {
+                credentialManager.clearStoredCredentials();
+            }
         }
     }
 
-    /** Cancels an in-flight interactive Google OAuth sign-in without waiting for the sign-in lock. */
+    /** Cancels an in-flight or queued interactive Google OAuth sign-in without waiting for the service lock. */
     public void cancelSignIn() {
+        cancelSignIn(null);
+    }
+
+    /** Cancels a specific interactive sign-in attempt via its pre-created {@code cancelToken}. */
+    public void cancelSignIn(AtomicBoolean cancelToken) {
+        AtomicBoolean token;
+        synchronized (signInLock) {
+            token = cancelToken != null ? cancelToken : activeSignInToken;
+            if (token == null) {
+                return;
+            }
+            token.set(true);
+        }
         if (credentialManager != null) {
-            credentialManager.cancelInteractiveAuthorization();
+            credentialManager.cancelInteractiveAuthorization(token);
         }
     }
 
@@ -293,31 +349,75 @@ public class GoogleDriveService {
     }
 
     public synchronized boolean uploadDatabaseSnapshot() {
-        if (!isIntegrationEnabled() || activeCredential == null) {
+        Credential cred = activeCredential;
+        if (!isIntegrationEnabled() || cred == null) {
             return false;
         }
         // Fence against writes that land any time after this point (during the
         // checkpoint, the upload, or after the UI timed out waiting): only clear
         // the dirty flag if no local mutation happened since. Captured BEFORE
-        // saveLocally() so a mutation racing the checkpoint keeps dirty=true —
-        // at worst a redundant re-upload, never a silently lost edit. The read
-        // and the compare-and-clear are atomic w.r.t. markLocalDbDirty() via
-        // dirtyStateLock; the checkpoint and network call stay outside the lock.
+        // checkpointing so a mutation racing the checkpoint keeps dirty=true —
+        // at worst a redundant re-upload, never a silently lost edit.
         long generationAtUploadStart;
         synchronized (dirtyStateLock) {
             generationAtUploadStart = localMutationGeneration;
         }
 
-        if (!saveLocally()) {
-            logger.warn("Aborting Drive upload because the local database could not be verified as fresh");
+        // Cancel pending debounced checkpoints and take an immutable temp copy of the
+        // checkpointed .mv.db while holding checkpointExecutionLock, then release the lock
+        // before network I/O so concurrent edits/checkpoints cannot tear the uploaded file.
+        Path snapshotPath = createImmutableUploadSnapshot();
+        if (snapshotPath == null) {
+            logger.warn("Aborting Drive upload because the local database snapshot could not be prepared");
             return false;
         }
 
-        boolean uploaded = gateway.uploadDatabaseToDrive(activeCredential);
-        if (uploaded) {
-            recordCurrentDriveRevision(generationAtUploadStart);
+        try {
+            boolean uploaded = gateway.uploadDatabaseToDrive(cred, snapshotPath);
+            if (uploaded) {
+                recordCurrentDriveRevision(cred, generationAtUploadStart);
+            }
+            return uploaded;
+        } finally {
+            try {
+                Files.deleteIfExists(snapshotPath);
+            } catch (IOException e) {
+                logger.debug("Could not delete temporary Drive upload snapshot {}: {}", snapshotPath, e.getMessage());
+            }
         }
-        return uploaded;
+    }
+
+    private Path createImmutableUploadSnapshot() {
+        synchronized (checkpointScheduleLock) {
+            if (pendingCheckpoint != null) {
+                pendingCheckpoint.cancel(false);
+                pendingCheckpoint = null;
+            }
+            checkpointScheduleGeneration++;
+        }
+        synchronized (checkpointExecutionLock) {
+            if (!executeCheckpointSync()) {
+                return null;
+            }
+            Path localPath = getLocalDatabasePath();
+            if (!Files.exists(localPath)) {
+                return null;
+            }
+            Path snapshotPath = localPath.resolveSibling(
+                    localPath.getFileName() + ".upload-" + UUID.randomUUID() + ".tmp");
+            try {
+                Files.copy(localPath, snapshotPath, StandardCopyOption.REPLACE_EXISTING);
+                return snapshotPath;
+            } catch (IOException e) {
+                logger.error("Failed to copy checkpointed database for upload: {}", e.getMessage(), e);
+                try {
+                    Files.deleteIfExists(snapshotPath);
+                } catch (IOException ignored) {
+                    // best effort cleanup
+                }
+                return null;
+            }
+        }
     }
 
     public synchronized boolean stageDownloadFromDrive() {
@@ -398,15 +498,23 @@ public class GoogleDriveService {
         DRIVE_NEWER,
         LOCAL_NEWER,
         CONFLICT,
-        UNKNOWN
+        UNKNOWN;
+
+        public boolean isVerified() {
+            return switch (this) {
+                case UP_TO_DATE, DRIVE_NEWER, LOCAL_NEWER, CONFLICT -> true;
+                case UNKNOWN, DISABLED -> false;
+            };
+        }
     }
 
     public SyncStatus checkSyncStatus() {
-        if (!isIntegrationEnabled() || activeCredential == null) {
+        Credential cred = activeCredential;
+        if (!isIntegrationEnabled() || cred == null) {
             return SyncStatus.DISABLED;
         }
         try {
-            Optional<Instant> remoteTime = gateway.getRemoteModifiedTime(activeCredential);
+            Optional<Instant> remoteTime = gateway.getRemoteModifiedTime(cred);
             if (remoteTime.isEmpty()) {
                 return localDbDirty ? SyncStatus.LOCAL_NEWER : SyncStatus.UP_TO_DATE;
             }
@@ -443,9 +551,9 @@ public class GoogleDriveService {
         }
     }
 
-    private void recordCurrentDriveRevision(final long generationAtUploadStart) {
+    private void recordCurrentDriveRevision(final Credential cred, final long generationAtUploadStart) {
         try {
-            Optional<Instant> remoteTime = gateway.getRemoteModifiedTime(activeCredential);
+            Optional<Instant> remoteTime = gateway.getRemoteModifiedTime(cred);
             if (remoteTime.isEmpty()) {
                 logger.warn("Drive upload succeeded but its revision could not be recorded locally");
                 return;

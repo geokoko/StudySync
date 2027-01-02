@@ -30,6 +30,8 @@
     /* Semantic accents */
     -app-primary: #0969da;
     -app-primary-strong: #0550ae;
+    -app-selection-bg: #0969da;
+    -app-selection-text: #ffffff;
     -app-success: #1a7f37;
     -app-danger: #cf222e;
     -app-warning: #9a6700;
@@ -112,6 +114,8 @@
     /* Semantic accents (AA+ contrast on dark surfaces) */
     -app-primary: #58a6ff;
     -app-primary-strong: #79c0ff;
+    -app-selection-bg: #1f6feb;
+    -app-selection-text: #ffffff;
     -app-success: #3fb950;
     -app-danger: #f85149;
     -app-warning: #d29922;
@@ -217,14 +221,12 @@
     -fx-text-fill: -app-text;
 }
 
-.hyperlink,
-.hyperlink .text {
+.hyperlink {
     -fx-text-fill: -app-primary;
-    -fx-fill: -app-primary;
 }
 
-.titled-pane > .title > .text {
-    -fx-fill: -app-text;
+.titled-pane > .title {
+    -fx-text-fill: -app-text;
 }
 
 .tooltip {
@@ -285,8 +287,8 @@
 }
 
 .list-view .list-cell:filled:selected {
-    -fx-background-color: -app-primary;
-    -fx-text-fill: white;
+    -fx-background-color: -app-selection-bg;
+    -fx-text-fill: -app-selection-text;
 }
 
 .list-cell .cell-muted {
@@ -295,7 +297,7 @@
 
 .list-view .list-cell:filled:selected .label,
 .list-view .list-cell:filled:selected .cell-muted {
-    -fx-text-fill: white;
+    -fx-text-fill: -app-selection-text;
 }
 
 .date-cell-disabled {
@@ -642,7 +644,7 @@
 }
 
 .btn-warning {
-    -fx-background-color: #bf8700;
+    -fx-background-color: #9a6700;
     -fx-text-fill: white;
 }
 
@@ -660,7 +662,7 @@
 
 .btn-orange,
 .btn-orange-download {
-    -fx-background-color: #d97706;
+    -fx-background-color: #b45309;
     -fx-text-fill: white;
 }
 
@@ -689,6 +691,30 @@
 
 .btn-modal {
     -fx-padding: 8 18;
+}
+
+.menu-button.btn-primary > .label,
+.menu-button.btn-success > .label,
+.menu-button.btn-success-alt > .label,
+.menu-button.btn-danger > .label,
+.menu-button.btn-warning > .label,
+.menu-button.btn-purple > .label,
+.menu-button.btn-orange > .label,
+.menu-button.btn-orange-download > .label,
+.menu-button.btn-google > .label {
+    -fx-text-fill: white;
+}
+
+.menu-button.btn-primary > .arrow-button > .arrow,
+.menu-button.btn-success > .arrow-button > .arrow,
+.menu-button.btn-success-alt > .arrow-button > .arrow,
+.menu-button.btn-danger > .arrow-button > .arrow,
+.menu-button.btn-warning > .arrow-button > .arrow,
+.menu-button.btn-purple > .arrow-button > .arrow,
+.menu-button.btn-orange > .arrow-button > .arrow,
+.menu-button.btn-orange-download > .arrow-button > .arrow,
+.menu-button.btn-google > .arrow-button > .arrow {
+    -fx-background-color: white;
 }
 
 .menu-button.btn-small > .label {
@@ -958,7 +984,16 @@
 }
 
 .cal-task-line {
-    -fx-padding: 3 0 3 0;
+    -fx-padding: 2 3 2 3;
+    -fx-border-color: transparent;
+    -fx-border-width: 1;
+    -fx-border-radius: 4;
+    -fx-background-radius: 4;
+}
+
+.cal-task-line:focused {
+    -fx-background-color: -app-tint-primary;
+    -fx-border-color: -app-primary;
 }
 
 /*
@@ -1161,6 +1196,33 @@
     -fx-text-fill: -app-primary;
 }
 
+.md-image-alt {
+    -fx-fill: -app-muted;
+    -fx-font-style: italic;
+}
+
+.diary-feed-list {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+}
+
+.diary-feed-list .list-cell,
+.diary-feed-list .list-cell:filled:hover,
+.diary-feed-list .list-cell:filled:selected,
+.diary-feed-list .list-cell:filled:selected:hover {
+    -fx-background-color: transparent;
+    -fx-text-fill: -app-text;
+}
+
+.diary-feed-list .list-cell:filled:selected .label {
+    -fx-text-fill: -app-text;
+}
+
+.diary-feed-list .list-cell:filled:selected .md-date-link,
+.diary-feed-list .list-cell:filled:selected .md-link {
+    -fx-text-fill: -app-primary;
+}
+
 /*
  * ============================================================
  * CHARTS (Legible in both Light & Dark themes)
@@ -1193,7 +1255,7 @@
 }
 
 .filter-pill:selected {
-    -fx-background-color: -app-primary;
-    -fx-text-fill: #ffffff;
-    -fx-border-color: -app-primary;
+    -fx-background-color: -app-selection-bg;
+    -fx-text-fill: -app-selection-text;
+    -fx-border-color: -app-selection-bg;
 }

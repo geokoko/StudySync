@@ -109,18 +109,25 @@ public class GoogleDriveGateway {
     }
 
     public boolean uploadDatabaseToDrive(Credential credential) {
-        if (credential == null) {
+        return uploadDatabaseToDrive(credential, settings.localDatabasePath());
+    }
+
+    /**
+     * Uploads an immutable database snapshot file to Google Drive so concurrent H2 writes
+     * or debounced checkpoints on the live {@code .mv.db} cannot tear the uploaded bytes.
+     */
+    public boolean uploadDatabaseToDrive(Credential credential, Path snapshotPath) {
+        if (credential == null || snapshotPath == null) {
             return false;
         }
-        Path localPath = settings.localDatabasePath();
-        if (!Files.exists(localPath)) {
-            logger.info("Local StudySync database not found at {}. Nothing to upload.", localPath);
+        if (!Files.exists(snapshotPath)) {
+            logger.info("Local StudySync database snapshot not found at {}. Nothing to upload.", snapshotPath);
             return false;
         }
         try {
-            long fileSize = Files.size(localPath);
-            logger.info("Uploading database file: {} ({} bytes, lastModified={})",
-                    localPath.toAbsolutePath(), fileSize, Files.getLastModifiedTime(localPath));
+            long fileSize = Files.size(snapshotPath);
+            logger.info("Uploading database snapshot: {} ({} bytes, lastModified={})",
+                    snapshotPath.toAbsolutePath(), fileSize, Files.getLastModifiedTime(snapshotPath));
         } catch (IOException ignored) {
             // Non-fatal — just diagnostic logging
         }
@@ -132,7 +139,7 @@ public class GoogleDriveGateway {
             }
 
             Optional<File> existingFile = findDatabaseFile(drive, folderId.get());
-            FileContent mediaContent = new FileContent("application/octet-stream", localPath.toFile());
+            FileContent mediaContent = new FileContent("application/octet-stream", snapshotPath.toFile());
             if (existingFile.isPresent()) {
                 drive.files().update(existingFile.get().getId(), null, mediaContent)
                         .setFields("id")
@@ -210,27 +217,30 @@ public class GoogleDriveGateway {
     /**
      * Fetches the last-modified time of the remote database file on Google Drive.
      *
+     * <p>Returns {@link Optional#empty()} only when the remote folder or database file
+     * genuinely does not exist; network/API failures propagate as {@link IOException} so
+     * callers never mistake an outage for a missing remote database.</p>
+     *
      * @param credential the OAuth credential
-     * @return the remote file's modification time, or empty if not found or on error
+     * @return the remote file's modification time, or empty if no remote database exists
+     * @throws IOException if Google Drive metadata cannot be queried
      */
-    public Optional<Instant> getRemoteModifiedTime(Credential credential) {
+    public Optional<Instant> getRemoteModifiedTime(Credential credential) throws IOException {
         if (credential == null) {
             return Optional.empty();
         }
-        try {
-            Drive drive = buildDriveClient(credential);
-            Optional<String> folderId = ensureAppFolder(drive);
-            if (folderId.isEmpty()) {
-                return Optional.empty();
-            }
-            Optional<File> file = findDatabaseFile(drive, folderId.get());
-            if (file.isEmpty() || file.get().getModifiedTime() == null) {
-                return Optional.empty();
-            }
-            return Optional.of(Instant.ofEpochMilli(file.get().getModifiedTime().getValue()));
-        } catch (IOException e) {
-            logger.warn("Failed to fetch remote database modified time: {}", e.getMessage());
+        Drive drive = buildDriveClient(credential);
+        Optional<String> folderId = ensureAppFolder(drive);
+        if (folderId.isEmpty()) {
+            throw new IOException("Google Drive did not return the application folder ID");
+        }
+        Optional<File> file = findDatabaseFile(drive, folderId.get());
+        if (file.isEmpty()) {
             return Optional.empty();
         }
+        if (file.get().getModifiedTime() == null) {
+            throw new IOException("Google Drive did not return the database modification time");
+        }
+        return Optional.of(Instant.ofEpochMilli(file.get().getModifiedTime().getValue()));
     }
 }

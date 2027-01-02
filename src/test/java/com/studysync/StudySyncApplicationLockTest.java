@@ -3,6 +3,7 @@ package com.studysync;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 
@@ -40,6 +41,27 @@ class StudySyncApplicationLockTest {
 
         try (var reacquired = StudySyncApplication.tryAcquireInstanceLock(locksDir, devDb).orElseThrow()) {
             assertEquals(StudySyncApplication.lockFileForDatabase(locksDir, devDb), reacquired.lockFile());
+        }
+    }
+
+    @Test
+    void symlinkedDatabasePathSharesCanonicalLockAndBlocksConcurrentAcquire(@TempDir Path tempDir) throws Exception {
+        Path locksDir = tempDir.resolve("locks");
+        Path realDataDir = Files.createDirectories(tempDir.resolve("real/data"));
+        Path symlinkDataDir = Files.createSymbolicLink(tempDir.resolve("linked-data"), realDataDir);
+
+        Path realDb = realDataDir.resolve("studysync.mv.db");
+        Path linkedDb = symlinkDataDir.resolve("studysync.mv.db");
+
+        assertEquals(
+                StudySyncApplication.lockFileForDatabase(locksDir, realDb),
+                StudySyncApplication.lockFileForDatabase(locksDir, linkedDb),
+                "Symlinked database paths must hash to the same canonical lock file even before DB creation");
+
+        try (var realLock = StudySyncApplication.tryAcquireInstanceLock(locksDir, realDb).orElseThrow()) {
+            assertTrue(StudySyncApplication.tryAcquireInstanceLock(locksDir, linkedDb).isEmpty(),
+                    "Second instance opening the same DB through a symlink must be blocked");
+            assertEquals(StudySyncApplication.lockFileForDatabase(locksDir, linkedDb), realLock.lockFile());
         }
     }
 }

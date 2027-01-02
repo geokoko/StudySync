@@ -19,6 +19,7 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import javafx.scene.text.Text;
+import javafx.scene.text.TextAlignment;
 import javafx.scene.text.TextFlow;
 import org.commonmark.ext.gfm.tables.TableBlock;
 import org.commonmark.ext.gfm.tables.TableBody;
@@ -285,6 +286,7 @@ final class MarkdownView extends VBox {
                     }
                     TextFlow flow = new TextFlow();
                     flow.setMinWidth(0);
+                    flow.setTextAlignment(tableTextAlignment(cell.getAlignment()));
                     renderInlines(cell, flow, header, false, 12);
                     VBox wrapper = new VBox(flow);
                     wrapper.getStyleClass().add(header ? "md-table-header" : "md-table-cell");
@@ -301,11 +303,22 @@ final class MarkdownView extends VBox {
         }
         for (int c = 0; c < maxColumns; c++) {
             ColumnConstraints cc = new ColumnConstraints();
+            cc.setMinWidth(0);
             cc.setHgrow(Priority.ALWAYS);
             cc.setFillWidth(true);
             grid.getColumnConstraints().add(cc);
         }
         return grid;
+    }
+
+    private static TextAlignment tableTextAlignment(TableCell.Alignment alignment) {
+        if (alignment == TableCell.Alignment.RIGHT) {
+            return TextAlignment.RIGHT;
+        }
+        if (alignment == TableCell.Alignment.CENTER) {
+            return TextAlignment.CENTER;
+        }
+        return TextAlignment.LEFT;
     }
 
     private static Pos tableAlignment(TableCell.Alignment alignment) {
@@ -371,7 +384,10 @@ final class MarkdownView extends VBox {
             hyperlink.getStyleClass().add("md-link");
             hyperlink.setPadding(Insets.EMPTY);
             hyperlink.setTooltip(new Tooltip(validatedUrl));
-            if (bold) {
+            if (bold && italic) {
+                TaskStyleUtils.fontBold(hyperlink, fontSize);
+                TaskStyleUtils.fontItalic(hyperlink, fontSize);
+            } else if (bold) {
                 TaskStyleUtils.fontBold(hyperlink, fontSize);
             } else if (italic) {
                 TaskStyleUtils.fontItalic(hyperlink, fontSize);

@@ -8,8 +8,11 @@ import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
+import javafx.scene.control.ChoiceBox;
+import javafx.scene.control.ComboBoxBase;
 import javafx.scene.control.Control;
 import javafx.scene.control.Label;
+import javafx.scene.control.MenuButton;
 import javafx.scene.control.TextInputControl;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
@@ -72,6 +75,9 @@ public class ModalManager {
         attachedScene = scene;
         scene.addEventFilter(KeyEvent.KEY_PRESSED, event -> {
             if (event.getCode() == KeyCode.ESCAPE && isOpen()) {
+                if (hasOpenPopup(scene.getFocusOwner())) {
+                    return;
+                }
                 event.consume();
                 cancelTop();
             }
@@ -89,6 +95,43 @@ public class ModalManager {
     public Node topContent() {
         ModalEntry top = stack.peek();
         return top != null ? top.content() : null;
+    }
+
+    public boolean isTopContent(Node content) {
+        ModalEntry top = stack.peek();
+        return top != null && top.content() == content;
+    }
+
+    public boolean contains(Node content) {
+        return stack.stream().anyMatch(entry -> entry.content() == content);
+    }
+
+    /**
+     * Pops any modals stacked above {@code content} until {@code content} is visible on top again.
+     *
+     * @return {@code true} if {@code content} was present on the stack
+     */
+    public boolean reveal(Node content) {
+        if (!contains(content)) {
+            return false;
+        }
+        while (!stack.isEmpty() && stack.peek().content() != content) {
+            ModalEntry popped = stack.poll();
+            overlayLayer.getChildren().remove(popped.content());
+        }
+        ModalEntry top = stack.peek();
+        if (top != null) {
+            top.content().setVisible(true);
+            top.content().setDisable(false);
+            overlayLayer.setVisible(true);
+            overlayLayer.setManaged(true);
+            Node focusTarget = top.initialFocus() != null ? top.initialFocus() : findFirstFocusable(top.content());
+            if (focusTarget != null) {
+                focusTarget.requestFocus();
+                Platform.runLater(focusTarget::requestFocus);
+            }
+        }
+        return true;
     }
 
     /** Opens a modal with default cancel behavior ({@link #closeTop()}) and no backdrop dismissal. */
@@ -110,6 +153,22 @@ public class ModalManager {
         if (scene != null && attachedScene == null) {
             attachToScene(scene);
         }
+        if (isTopContent(content)) {
+            content.setVisible(true);
+            content.setDisable(false);
+            overlayLayer.setVisible(true);
+            overlayLayer.setManaged(true);
+            Node focusTarget = initialFocus != null ? initialFocus : findFirstFocusable(content);
+            if (focusTarget != null) {
+                focusTarget.requestFocus();
+                Platform.runLater(focusTarget::requestFocus);
+            }
+            return;
+        }
+        if (contains(content)) {
+            reveal(content);
+            return;
+        }
         Node previousFocus = scene != null ? scene.getFocusOwner() : null;
 
         if (stack.isEmpty()) {
@@ -128,7 +187,9 @@ public class ModalManager {
                 dismissOnBackdrop);
         stack.push(entry);
 
-        overlayLayer.getChildren().add(content);
+        if (!overlayLayer.getChildren().contains(content)) {
+            overlayLayer.getChildren().add(content);
+        }
         overlayLayer.setVisible(true);
         overlayLayer.setManaged(true);
 
@@ -248,6 +309,21 @@ public class ModalManager {
 
         card.getChildren().addAll(titleLabel, messageLabel, buttons);
         show(card, okBtn, this::closeTop, true);
+    }
+
+    private static boolean hasOpenPopup(Node focusOwner) {
+        for (Node n = focusOwner; n != null; n = n.getParent()) {
+            if (n instanceof ComboBoxBase<?> combo && combo.isShowing()) {
+                return true;
+            }
+            if (n instanceof MenuButton menu && menu.isShowing()) {
+                return true;
+            }
+            if (n instanceof ChoiceBox<?> choice && choice.isShowing()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isFocusableInScene(Node node) {
