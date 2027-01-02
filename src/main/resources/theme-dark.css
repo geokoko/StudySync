@@ -1,0 +1,94 @@
+/*
+ * ============================================================
+ * STUDYSYNC DARK THEME OVERRIDES
+ * Loaded after styles.css whenever Dark theme is active.
+ * Declares all dark -app-* tokens on .root (as well as .theme-dark)
+ * so JavaFX PopupWindows (ContextMenu, ComboBox, DatePicker, Tooltip)
+ * — which inherit the owner Scene's stylesheets onto a separate .root
+ * PopupRoot without .theme-dark — resolve the exact same dark tokens.
+ * ============================================================
+ */
+.root,
+.theme-dark {
+    /* Canvas & surfaces */
+    -app-bg: #0d1117;
+    -app-bg-alt: #0d1117;
+    -app-bg-warm: #12151c;
+    -app-surface: #161b22;
+    -app-surface-subtle: #1c2128;
+    -app-surface-hover: #21262d;
+    -app-surface-past: #13171e;
+    -app-border: #30363d;
+    -app-border-subtle: #21262d;
+
+    /* Ink */
+    -app-text: #e6edf3;
+    -app-text-secondary: #b1bac4;
+    -app-muted: #8b949e;
+
+    /* Semantic accents (AA+ contrast on dark surfaces) */
+    -app-primary: #58a6ff;
+    -app-primary-strong: #79c0ff;
+    -app-selection-bg: #1f6feb;
+    -app-selection-text: #ffffff;
+    -app-success: #3fb950;
+    -app-danger: #f85149;
+    -app-warning: #d29922;
+    -app-orange: #f0883e;
+    -app-purple: #bc8cff;
+    -app-overdue: #ff7b72;
+    -app-due-today: #f0883e;
+    -app-reminder: #58a6ff;
+    -app-missed: #f85149;
+
+    /* Semantic dark tints */
+    -app-tint-primary: #13233a;
+    -app-tint-success: #12261e;
+    -app-tint-danger: #31171a;
+    -app-tint-purple: #251938;
+    -app-tint-orange: #2e1d12;
+    -app-tint-warning: #2b2312;
+    -app-tint-neutral: #1c2128;
+
+    /* Task status surfaces & badges */
+    -app-status-open-bg: #161b22;
+    -app-status-progress-bg: #261e12;
+    -app-status-delayed-bg: #2b1619;
+    -app-status-completed-bg: #12241a;
+    -app-status-postponed-bg: #221830;
+    -app-status-cancelled-bg: #181c22;
+
+    -app-status-open-badge: #13233a;
+    -app-status-progress-badge: #2e1d12;
+    -app-status-delayed-badge: #31171a;
+    -app-status-completed-badge: #12261e;
+    -app-status-postponed-badge: #251938;
+    -app-status-cancelled-badge: #21262d;
+
+    -app-status-progress-text: #e3b341;
+    -app-status-cancelled-text: #8b949e;
+    -app-status-postponed-text: #d2a8ff;
+
+    /* Calendar off-day & special chrome */
+    -app-off-bg: #2b2312;
+    -app-off-border: #6e5214;
+    -app-off-text: #e3b341;
+    -app-retry-border: #7d451c;
+
+    /* Header & overlays */
+    -app-header-bg: linear-gradient(to right, #161b22, #1b2432);
+    -app-header-border: #30363d;
+    -app-scrim: rgba(0, 0, 0, 0.65);
+    -app-toast-bg: #21262d;
+    -app-toast-text: #e6edf3;
+    -app-code-bg: #1c2128;
+    -app-btn-neutral-bg: #21262d;
+    -app-btn-neutral-text: #e6edf3;
+
+    /* Core JavaFX control defaults */
+    -fx-accent: -app-primary;
+    -fx-focus-color: -app-primary;
+    -fx-faint-focus-color: rgba(88, 166, 255, 0.25);
+    -fx-text-base-color: -app-text;
+    -fx-text-fill: -app-text;
+}

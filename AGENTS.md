@@ -194,8 +194,10 @@ Syncs the whole H2 file. OAuth client credentials live in
   in one transaction; cancelled children and existing completion dates survive.
   The UI confirms the unfinished count and how many are recurring and will stop
   repeating, using `TaskService.previewTaskCompletion`.
-- Completing a task from the planner's task goal heading goes through
-  `StudyService.completeTask`, which in the same transaction resolves the goals
+- Completing a task from either the planner or the Tasks tab goes through
+  `TaskCompletionFlow` → `StudyService.completeTask` (or
+  `StudyService.updateAndCompleteTask` when saving edits alongside completion),
+  which in the same transaction resolves the goals
   still pending for the task, the subtasks it completes, and the parent it
   auto-completes as its last unfinished subtask (`TaskService.parentCompletedWith`):
   today's can be achieved, later ones only dropped, or all left to be swept to

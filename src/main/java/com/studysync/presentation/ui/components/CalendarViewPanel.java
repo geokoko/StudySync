@@ -10,6 +10,7 @@ import com.studysync.domain.entity.StudySession;
 import com.studysync.domain.entity.Task;
 import com.studysync.domain.entity.DailyReflection;
 import com.studysync.domain.entity.OffDay;
+import com.studysync.presentation.ui.AppNavigator;
 import com.studysync.presentation.ui.ModalManager;
 import com.studysync.presentation.ui.ToastHost;
 import com.studysync.presentation.ui.UiExecutor;
@@ -64,6 +65,12 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
 
     private enum ViewMode { MONTH, WEEK }
 
+    private record ViewState(ViewMode mode, LocalDate anchor, LocalDate selectedDate) {
+        ViewState withSelection(LocalDate date) {
+            return new ViewState(mode, anchor, date);
+        }
+    }
+
     private final StudyService studyService;
     private final TaskService taskService;
     private final ScoringService scoringService;
@@ -72,9 +79,12 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     private final ModalManager modalManager;
     private final ToastHost toastHost;
     private final UiPreferences uiPreferences;
+    private final AppNavigator appNavigator;
 
     // UI Components
     private final Label periodLabel = new Label();
+    private final ToggleButton monthBtn = new ToggleButton("Month");
+    private final ToggleButton weekBtn = new ToggleButton("Week");
     private final Label loadingLabel = new Label("Loading…");
     private final GridPane calendarGrid = new GridPane();
     private final VBox dayPanel = new VBox(16);
@@ -82,17 +92,20 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     private final TabPane sidebar = new TabPane();
     private final Tab dayTab = new Tab("Day");
     private final Tab toPlanTab = new Tab("To plan");
+    private SplitPane mainSplitPane;
 
-    private ViewMode viewMode = ViewMode.MONTH;
-    /** Any day inside the visible month or week. */
-    private LocalDate anchor;
-    private LocalDate selectedDate;
+    // Consecutive clicks page from the latest request. A failed load returns to the visible grid.
+    private ViewState displayed;
+    private ViewState requested;
     /** Monotonic fence for off-FX-thread range loads; stale results are discarded on arrival. */
     private int loadGeneration;
 
     // What the visible period was drawn from, kept so selecting a day does
     // not re-query the whole month.
     private final Map<LocalDate, DayData> visibleDays = new LinkedHashMap<>();
+    private final Map<LocalDate, List<StudySession>> visibleSessionsByDate = new LinkedHashMap<>();
+    private final Map<LocalDate, DailyReflection> visibleReflectionsByDate = new LinkedHashMap<>();
+    private final Map<String, Long> visibleGoalSessionCounts = new LinkedHashMap<>();
     private final Map<LocalDate, VBox> cells = new HashMap<>();
     private final Map<String, StudyGoal> movableGoals = new HashMap<>();
     private final Map<String, Task> tasksById = new LinkedHashMap<>();
@@ -134,6 +147,15 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
                              ScoringService scoringService, DateTimeService dateTimeService,
                              Executor backgroundExecutor, ModalManager modalManager,
                              ToastHost toastHost, UiPreferences uiPreferences, boolean loadImmediately) {
+        this(studyService, taskService, scoringService, dateTimeService, backgroundExecutor,
+                modalManager, toastHost, uiPreferences, AppNavigator.noOp(), loadImmediately);
+    }
+
+    public CalendarViewPanel(StudyService studyService, TaskService taskService,
+                             ScoringService scoringService, DateTimeService dateTimeService,
+                             Executor backgroundExecutor, ModalManager modalManager,
+                             ToastHost toastHost, UiPreferences uiPreferences,
+                             AppNavigator appNavigator, boolean loadImmediately) {
         this.studyService = studyService;
         this.taskService = taskService;
         this.scoringService = scoringService;
@@ -142,8 +164,10 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         this.modalManager = modalManager;
         this.toastHost = toastHost;
         this.uiPreferences = uiPreferences;
-        this.anchor = today();
-        this.selectedDate = anchor;
+        this.appNavigator = appNavigator != null ? appNavigator : AppNavigator.noOp();
+        LocalDate today = today();
+        displayed = new ViewState(ViewMode.MONTH, today, today);
+        requested = displayed;
 
         getStyleClass().add("panel-bg-alt");
 
@@ -154,21 +178,14 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         VBox.setVgrow(calendarCard, Priority.ALWAYS);
 
         Node side = createSidebar();
-        SplitPane split = new SplitPane(main, side);
-        split.getStyleClass().add("transparent-bg");
+        mainSplitPane = new SplitPane(main, side);
+        mainSplitPane.getStyleClass().add("transparent-bg");
         double initialDivider = uiPreferences != null
                 ? uiPreferences.getDividerPosition(UiPreferences.DIVIDER_CALENDAR, 0.74) : 0.74;
-        split.setDividerPositions(initialDivider);
-        if (uiPreferences != null && !split.getDividers().isEmpty()) {
-            split.getDividers().getFirst().positionProperty().addListener((obs, oldPos, newPos) -> {
-                if (newPos != null) {
-                    uiPreferences.setDividerPosition(UiPreferences.DIVIDER_CALENDAR, newPos.doubleValue());
-                }
-            });
-        }
+        mainSplitPane.setDividerPositions(initialDivider);
         // Window resizes go to the calendar; the side panel keeps its width.
         SplitPane.setResizableWithParent(side, false);
-        setCenter(split);
+        setCenter(mainSplitPane);
 
         if (loadImmediately) {
             updateDisplay();
@@ -199,8 +216,8 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         Button todayBtn = new Button("Today");
         todayBtn.getStyleClass().addAll("btn-success", "btn-small");
         todayBtn.setOnAction(e -> {
-            anchor = today();
-            selectedDate = anchor;
+            LocalDate today = today();
+            requested = new ViewState(requested.mode(), today, today);
             refresh();
         });
 
@@ -222,8 +239,6 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
 
-        ToggleButton monthBtn = new ToggleButton("Month");
-        ToggleButton weekBtn = new ToggleButton("Week");
         ToggleGroup modeGroup = new ToggleGroup();
         monthBtn.setToggleGroup(modeGroup);
         weekBtn.setToggleGroup(modeGroup);
@@ -318,7 +333,9 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     }
 
     private void shift(int periods) {
-        anchor = viewMode == ViewMode.MONTH ? anchor.plusMonths(periods) : anchor.plusWeeks(periods);
+        LocalDate anchor = requested.anchor();
+        LocalDate next = requested.mode() == ViewMode.MONTH ? anchor.plusMonths(periods) : anchor.plusWeeks(periods);
+        requested = new ViewState(requested.mode(), next, requested.selectedDate());
         refresh();
     }
 
@@ -326,10 +343,9 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         if (!button.isSelected()) {
             button.setSelected(true); // a toggle group would otherwise allow no mode at all
         }
-        if (viewMode != mode) {
-            viewMode = mode;
+        if (requested.mode() != mode) {
             // Open the week of the selected day rather than wherever the month started.
-            anchor = selectedDate;
+            requested = new ViewState(mode, requested.selectedDate(), requested.selectedDate());
             refresh();
         }
     }
@@ -342,8 +358,12 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             LocalDate from,
             LocalDate to,
             LocalDate today,
+            String periodTitle,
             List<Task> tasks,
             Map<LocalDate, DayData> days,
+            Map<LocalDate, List<StudySession>> sessionsByDate,
+            Map<LocalDate, DailyReflection> reflectionsByDate,
+            Map<String, Long> goalSessionCounts,
             Map<String, StudyGoal> movableGoals,
             Set<String> plannedTaskIds) {
     }
@@ -352,30 +372,38 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         LocalDate today = today();
         LocalDate from;
         LocalDate to;
-        if (viewMode == ViewMode.MONTH) {
+        String periodTitle;
+        LocalDate anchor = requested.anchor();
+        if (requested.mode() == ViewMode.MONTH) {
             YearMonth month = YearMonth.from(anchor);
             from = month.atDay(1).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
             to = month.atEndOfMonth().with(TemporalAdjusters.nextOrSame(DayOfWeek.SUNDAY));
-            periodLabel.setText(month.getMonth().getDisplayName(TextStyle.FULL, Locale.getDefault())
-                    + " " + month.getYear());
+            periodTitle = month.getMonth().getDisplayName(TextStyle.FULL, Locale.getDefault())
+                    + " " + month.getYear();
         } else {
             from = anchor.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
             to = from.plusDays(6);
-            periodLabel.setText(formatWeek(from, to));
+            periodTitle = formatWeek(from, to);
         }
 
+        LocalDate selected = requested.selectedDate();
         int generation = ++loadGeneration;
         setLoading(true);
-        CompletableFuture.supplyAsync(() -> fetchRange(from, to, today), backgroundExecutor)
+        CompletableFuture.supplyAsync(() -> fetchRange(from, to, today, selected, periodTitle), backgroundExecutor)
                 .whenComplete((snapshot, error) -> Platform.runLater(() -> {
                     if (generation != loadGeneration) {
                         return;
                     }
                     setLoading(false);
                     if (error != null || snapshot == null) {
+                        requested = displayed;
+                        (displayed.mode() == ViewMode.MONTH ? monthBtn : weekBtn).setSelected(true);
+                        Throwable cause = error != null && error.getCause() != null ? error.getCause() : error;
                         logger.warn("Unable to load calendar {}..{}", from, to, error);
+                        showError("Could not load calendar", cause != null ? cause.getMessage() : null);
                         return;
                     }
+                    displayed = requested;
                     applyRangeSnapshot(snapshot);
                 }));
     }
@@ -385,7 +413,8 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         loadingLabel.setManaged(loading);
     }
 
-    private RangeSnapshot fetchRange(LocalDate from, LocalDate to, LocalDate today) {
+    private RangeSnapshot fetchRange(LocalDate from, LocalDate to, LocalDate today,
+                                     LocalDate selected, String periodTitle) {
         List<Task> tasks = taskService.getTasks();
         Map<LocalDate, String> offDays = studyService.getOffDays(from, to);
         List<StudyGoal> rangeGoals = studyService.getGoalsInRange(from, to);
@@ -397,9 +426,27 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         Map<LocalDate, ScoreBreakdown> scores = from.isAfter(scoreTo)
                 ? Map.of()
                 : scoringService.scoreByDate(from, scoreTo, rangeGoals);
+        Map<LocalDate, List<StudySession>> sessionsByDate = new LinkedHashMap<>();
+        if (!from.isAfter(scoreTo)) {
+            Map<LocalDate, List<StudySession>> fetchedSessions = studyService.getSessionsInRange(from, scoreTo);
+            if (fetchedSessions != null) {
+                sessionsByDate.putAll(fetchedSessions);
+            }
+        }
+        Map<LocalDate, DailyReflection> reflectionsByDate = new LinkedHashMap<>();
+        if (!from.isAfter(scoreTo)) {
+            Map<LocalDate, DailyReflection> fetchedReflections = studyService.getDailyReflectionsInRange(from, scoreTo);
+            if (fetchedReflections != null) {
+                reflectionsByDate.putAll(fetchedReflections);
+            }
+        }
 
         Map<LocalDate, DayData> loadedDays = new LinkedHashMap<>();
         Map<String, StudyGoal> loadedMovable = new HashMap<>();
+        Set<String> allGoalIds = rangeGoals.stream()
+                .map(StudyGoal::getId)
+                .filter(id -> id != null && !id.isBlank())
+                .collect(Collectors.toCollection(java.util.LinkedHashSet::new));
         agenda.forEach((date, entries) -> {
             ScoreBreakdown score = date.isAfter(today)
                     ? ScoreBreakdown.empty(1)
@@ -408,6 +455,35 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             entries.stream().filter(Entry::movable).forEach(e -> loadedMovable.put(e.goal().getId(), e.goal()));
         });
 
+        // If the selected day lies outside the visible period (e.g., while paging), prefetch it here
+        // off the FX thread so applyRangeSnapshot -> showDay(selectedDate) never blocks on H2.
+        if (selected != null && !loadedDays.containsKey(selected)) {
+            List<StudyGoal> selectedGoals = studyService.getGoalsForDate(selected);
+            selectedGoals.stream()
+                    .map(StudyGoal::getId)
+                    .filter(id -> id != null && !id.isBlank())
+                    .forEach(allGoalIds::add);
+            List<Entry> selectedEntries = CalendarAgenda.build(selected, selected, today, tasks,
+                    selectedGoals, taskService::isRecurringOccurrence).get(selected);
+            ScoreBreakdown selectedScore = selected.isAfter(today)
+                    ? ScoreBreakdown.empty(1)
+                    : scoringService.scoreByDate(selected, selected, selectedGoals)
+                            .getOrDefault(selected, ScoreBreakdown.empty(1));
+            loadedDays.put(selected, new DayData(selected, selectedScore, selectedEntries,
+                    studyService.getOffDayLabel(selected).orElse(null)));
+            if (!selected.isAfter(today)) {
+                sessionsByDate.put(selected, studyService.getSessionsForDate(selected));
+                reflectionsByDate.put(selected, studyService.getDailyReflectionForDate(selected).orElse(null));
+            }
+        }
+
+        Map<String, Long> goalSessionCounts = allGoalIds.isEmpty()
+                ? Map.of()
+                : studyService.getSessionCountsByGoalIds(allGoalIds);
+        if (goalSessionCounts == null) {
+            goalSessionCounts = Map.of();
+        }
+
         Set<String> plannedTaskIds;
         try {
             plannedTaskIds = studyService.getTaskIdsWithPlannedGoals();
@@ -415,19 +491,27 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             logger.warn("Unable to load tasks still to plan", e);
             plannedTaskIds = Set.of();
         }
-        return new RangeSnapshot(from, to, today, tasks, loadedDays, loadedMovable, plannedTaskIds);
+        return new RangeSnapshot(from, to, today, periodTitle, tasks, loadedDays, sessionsByDate,
+                reflectionsByDate, goalSessionCounts, loadedMovable, plannedTaskIds);
     }
 
     private void applyRangeSnapshot(RangeSnapshot snapshot) {
+        periodLabel.setText(snapshot.periodTitle());
         visibleDays.clear();
         visibleDays.putAll(snapshot.days());
+        visibleSessionsByDate.clear();
+        visibleSessionsByDate.putAll(snapshot.sessionsByDate());
+        visibleReflectionsByDate.clear();
+        visibleReflectionsByDate.putAll(snapshot.reflectionsByDate());
+        visibleGoalSessionCounts.clear();
+        visibleGoalSessionCounts.putAll(snapshot.goalSessionCounts());
         movableGoals.clear();
         movableGoals.putAll(snapshot.movableGoals());
         tasksById.clear();
         snapshot.tasks().forEach(task -> tasksById.put(task.getId(), task));
 
         renderGrid(snapshot.from(), snapshot.to(), snapshot.today());
-        showDay(selectedDate);
+        showDay(displayed.selectedDate());
         renderToPlan(snapshot.today(), snapshot.plannedTaskIds());
     }
 
@@ -473,15 +557,15 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             constraints.setVgrow(Priority.ALWAYS);
             // A week lists every entry, so its row is never shorter than its fullest day
             // (the card scrolls instead); a month shows a few per day and an overflow count.
-            constraints.setMinHeight(viewMode == ViewMode.MONTH ? MONTH_CELL_MIN_HEIGHT : Region.USE_PREF_SIZE);
+            constraints.setMinHeight(displayed.mode() == ViewMode.MONTH ? MONTH_CELL_MIN_HEIGHT : Region.USE_PREF_SIZE);
             calendarGrid.getRowConstraints().add(constraints);
         }
 
-        YearMonth month = YearMonth.from(anchor);
+        YearMonth month = YearMonth.from(displayed.anchor());
         int index = 0;
         for (LocalDate date = from; !date.isAfter(to); date = date.plusDays(1), index++) {
             DayData day = visibleDays.getOrDefault(date, DayData.empty(date));
-            boolean outside = viewMode == ViewMode.MONTH && !YearMonth.from(date).equals(month);
+            boolean outside = displayed.mode() == ViewMode.MONTH && !YearMonth.from(date).equals(month);
             VBox cell = createDayCell(day, today, outside);
             cells.put(date, cell);
             calendarGrid.add(cell, index % 7, 1 + index / 7);
@@ -490,7 +574,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
 
     private VBox createDayCell(DayData day, LocalDate today, boolean outsideMonth) {
         LocalDate date = day.date();
-        boolean week = viewMode == ViewMode.WEEK;
+        boolean week = displayed.mode() == ViewMode.WEEK;
 
         VBox cell = new VBox(3);
         cell.getStyleClass().add("cal-cell");
@@ -499,7 +583,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         cell.pseudoClassStateChanged(PAST, date.isBefore(today));
         cell.pseudoClassStateChanged(OUTSIDE, outsideMonth);
         cell.pseudoClassStateChanged(OFF, day.offDayLabel() != null);
-        cell.pseudoClassStateChanged(SELECTED, date.equals(selectedDate));
+        cell.pseudoClassStateChanged(SELECTED, date.equals(displayed.selectedDate()));
 
         // The weekday row above already names the day, and a narrow week column has no room for it twice.
         Label number = new Label(String.valueOf(date.getDayOfMonth()));
@@ -560,7 +644,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     }
 
     private Node entryRow(TaskLine entry, LocalDate date, LocalDate today) {
-        boolean week = viewMode == ViewMode.WEEK;
+        boolean week = displayed.mode() == ViewMode.WEEK;
         Label icon = TaskStyleUtils.iconLabel(entryIcon(entry.kind()), week ? 12 : 10);
         icon.setMinWidth(Region.USE_PREF_SIZE);
         TaskStyleUtils.textColor(icon, entryColor(entry.kind(), date, today));
@@ -595,16 +679,25 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         return row;
     }
 
-    private static boolean wordsFit(Label label, double width) {
-        Text probe = new Text();
-        probe.setFont(label.getFont());
-        for (String word : label.getText().split("\\s+")) {
-            probe.setText(word);
-            if (probe.getLayoutBounds().getWidth() > width) {
-                return false;
-            }
+    private static final Text WORD_PROBE = new Text();
+
+    private static double maxWordWidth(Label label) {
+        String text = label.getText();
+        if (text == null || text.isEmpty()) {
+            return 0;
         }
-        return true;
+        WORD_PROBE.setWrappingWidth(0);
+        WORD_PROBE.setFont(label.getFont());
+        double max = 0;
+        for (String word : text.split("\\s+")) {
+            WORD_PROBE.setText(word);
+            max = Math.max(max, WORD_PROBE.getLayoutBounds().getWidth());
+        }
+        return max;
+    }
+
+    private static boolean wordsFit(Label label, double width) {
+        return maxWordWidth(label) <= width;
     }
 
     private static String entryIcon(Kind kind) {
@@ -715,11 +808,12 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
     // ================================================================
 
     private void select(LocalDate date) {
-        VBox previous = cells.get(selectedDate);
+        VBox previous = cells.get(displayed.selectedDate());
         if (previous != null) {
             previous.pseudoClassStateChanged(SELECTED, false);
         }
-        selectedDate = date;
+        displayed = displayed.withSelection(date);
+        requested = requested.withSelection(date);
         VBox cell = cells.get(date);
         if (cell != null) {
             cell.pseudoClassStateChanged(SELECTED, true);
@@ -782,7 +876,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             logger.warn("Unable to move goal {} to {}", goal.getId(), date, e);
             showError("Could not move goal", e.getMessage());
         }
-        refresh();
+        refreshAfterMutation();
     }
 
     // ================================================================
@@ -821,7 +915,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         return PlanningRow.create(taskTitle(task), dueHint(deadline, today), color,
                 "Drag onto a day, double-click, or press Enter to plan for the selected day.",
                 TASK_DRAG, task.getId(),
-                () -> showAddGoalDialog(selectedDate.isBefore(today) ? today : selectedDate, task));
+                () -> showAddGoalDialog(displayed.selectedDate().isBefore(today) ? today : displayed.selectedDate(), task));
     }
 
     private static String dueHint(LocalDate deadline, LocalDate today) {
@@ -880,7 +974,18 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         Label title = new Label(date.format(DAY_TITLE));
         TaskStyleUtils.fontBold(title, 18);
         wrap(title);
-        dayPanel.getChildren().add(title);
+        HBox dayHeader = new HBox(8, title);
+        dayHeader.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(title, Priority.ALWAYS);
+        if (appNavigator != AppNavigator.noOp()) {
+            Hyperlink openPlanner = new Hyperlink("Open in Planner");
+            openPlanner.setMinWidth(Region.USE_PREF_SIZE);
+            openPlanner.setPadding(Insets.EMPTY);
+            TaskStyleUtils.fontSemiBold(openPlanner, 12);
+            openPlanner.setOnAction(e -> appNavigator.openPlannerDate(date));
+            dayHeader.getChildren().add(openPlanner);
+        }
+        dayPanel.getChildren().add(dayHeader);
 
         if (loggable) {
             dayPanel.getChildren().add(createDaySummary(day));
@@ -967,8 +1072,10 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             TaskStyleUtils.textColor(none, TaskStyleUtils.COLOR_MUTED);
             section.getChildren().add(none);
         } else {
-            Map<String, Long> sessionCounts = StudySession.countByGoalIds(
-                    goals.stream().map(StudyGoal::getId).collect(Collectors.toSet()));
+            Set<String> goalIds = goals.stream().map(StudyGoal::getId).collect(Collectors.toSet());
+            Map<String, Long> sessionCounts = visibleGoalSessionCounts.keySet().containsAll(goalIds)
+                    ? visibleGoalSessionCounts
+                    : StudySession.countByGoalIds(goalIds);
             goals.forEach(goal -> section.getChildren().add(
                     createStudyGoalBox(goal, sessionCounts.getOrDefault(goal.getId(), 0L))));
         }
@@ -989,6 +1096,25 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         if (entry.task() != null && entry.task().getCategory() != null && !entry.task().getCategory().isBlank()) {
             tooltip += "\nCategory: " + entry.task().getCategory();
         }
+        if (entry.task() != null && appNavigator != AppNavigator.noOp()) {
+            tooltip += "\nClick or press Enter to open in Tasks";
+            line.setCursor(javafx.scene.Cursor.HAND);
+            line.setFocusTraversable(true);
+            line.setAccessibleRole(javafx.scene.AccessibleRole.HYPERLINK);
+            line.setAccessibleText("Open task " + entry.title());
+            line.setOnMouseClicked(e -> {
+                if (e.getButton() == javafx.scene.input.MouseButton.PRIMARY) {
+                    appNavigator.openTask(entry.task().getId());
+                }
+            });
+            line.setOnKeyPressed(e -> {
+                if (e.getCode() == javafx.scene.input.KeyCode.ENTER
+                        || e.getCode() == javafx.scene.input.KeyCode.SPACE) {
+                    appNavigator.openTask(entry.task().getId());
+                    e.consume();
+                }
+            });
+        }
         // Also the full title when one word is too wide for the panel and the name is cut short.
         Tooltip.install(line, new Tooltip(tooltip));
         return line;
@@ -1000,9 +1126,8 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
      * long status (a recurring schedule) cannot squeeze the name down to a letter per line. The name
      * wraps between words, or is cut short with an ellipsis when one word is wider than its column.
      *
-     * <p>The placement is computed from the width in both the height calculation and the layout, so
-     * they always agree. Moving the status between parents from a width listener instead runs during
-     * the enclosing layout pass, after the parent has sized the line, and leaves its height stale.</p>
+     * <p>The placement is computed from snapped widths in both height calculation and layout without
+     * mutating {@code wrapText} during measurement, so they always agree and never overflow by 1px.</p>
      */
     static final class DayTaskLine extends Region {
         private static final double GAP = 6;
@@ -1010,30 +1135,70 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         private final Label icon;
         private final Label name;
         private final Label status;
+        private String cachedNameText;
+        private javafx.scene.text.Font cachedNameFont;
+        private double cachedMaxWordWidth = -1;
 
         DayTaskLine(Label icon, Label name, Label status) {
             this.icon = icon;
             this.name = name;
             this.status = status;
+            name.setWrapText(true);
             status.setWrapText(true);
             getChildren().addAll(icon, name, status);
             getStyleClass().add("cal-task-line");
         }
 
+        private double maxWordWidth() {
+            String text = name.getText();
+            javafx.scene.text.Font font = name.getFont();
+            if (cachedMaxWordWidth < 0 || !java.util.Objects.equals(text, cachedNameText)
+                    || !java.util.Objects.equals(font, cachedNameFont)) {
+                cachedNameText = text;
+                cachedNameFont = font;
+                cachedMaxWordWidth = CalendarViewPanel.maxWordWidth(name);
+            }
+            return cachedMaxWordWidth;
+        }
+
         /** Whether the status goes beside the name at this width of the whole line. */
         boolean statusBesideAt(double width) {
-            return wordsFit(name, nameWidth(width, true));
+            return maxWordWidth() <= nameWidth(width, true);
+        }
+
+        private double snappedIconWidth() {
+            return snapSizeX(icon.prefWidth(-1));
+        }
+
+        private double snappedStatusWidth() {
+            return snapSizeX(status.prefWidth(-1));
+        }
+
+        private double nameX() {
+            return snapPositionX(snappedLeftInset() + snappedIconWidth() + GAP);
         }
 
         private double nameWidth(double width, boolean beside) {
-            double nameWidth = width - snappedLeftInset() - snappedRightInset() - icon.prefWidth(-1) - GAP;
-            return Math.max(0, beside ? nameWidth - GAP - status.prefWidth(-1) : nameWidth);
+            double right = snapPositionX(width - snappedRightInset());
+            double stacked = Math.max(0, right - nameX());
+            return beside ? Math.max(0, stacked - GAP - snappedStatusWidth()) : stacked;
         }
 
-        /** Wraps the name between words, or cuts it short when a word is wider than {@code width}. */
-        private double nameHeight(double width) {
-            name.setWrapText(wordsFit(name, width));
-            return name.prefHeight(width);
+        /** Measures name height without mutating {@code wrapText} during computePrefHeight. */
+        private double measureNameHeight(double width, boolean shouldWrap) {
+            if (!shouldWrap) {
+                return name.prefHeight(-1);
+            }
+            if (name.isWrapText()) {
+                return name.prefHeight(width);
+            }
+            WORD_PROBE.setFont(name.getFont());
+            WORD_PROBE.setText(name.getText() == null ? "" : name.getText());
+            WORD_PROBE.setWrappingWidth(width);
+            double wrapped = WORD_PROBE.getLayoutBounds().getHeight()
+                    + name.snappedTopInset() + name.snappedBottomInset();
+            WORD_PROBE.setWrappingWidth(0);
+            return Math.max(name.prefHeight(-1), snapSizeY(wrapped));
         }
 
         /** Its height depends on its width, so parents must ask for it with the width they give. */
@@ -1045,13 +1210,13 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         @Override
         protected double computeMinWidth(double height) {
             // As narrow as the panel needs: the status moves under the name and the name wraps.
-            return snappedLeftInset() + snappedRightInset() + icon.prefWidth(-1) + GAP;
+            return snappedLeftInset() + snappedRightInset() + snappedIconWidth() + GAP;
         }
 
         @Override
         protected double computePrefWidth(double height) {
-            return snappedLeftInset() + snappedRightInset() + icon.prefWidth(-1) + GAP
-                    + name.prefWidth(-1) + GAP + status.prefWidth(-1);
+            return snappedLeftInset() + snappedRightInset() + snappedIconWidth() + GAP
+                    + snapSizeX(name.prefWidth(-1)) + GAP + snappedStatusWidth();
         }
 
         @Override
@@ -1063,11 +1228,12 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         protected double computePrefHeight(double width) {
             double lineWidth = width < 0 ? computePrefWidth(-1) : width;
             boolean beside = statusBesideAt(lineWidth);
-            double nameWidth = nameWidth(lineWidth, beside);
-            double nameHeight = nameHeight(nameWidth);
+            double availableNameWidth = nameWidth(lineWidth, beside);
+            boolean shouldWrap = maxWordWidth() <= availableNameWidth;
+            double nameHeight = measureNameHeight(availableNameWidth, shouldWrap);
             double height = beside
                     ? Math.max(icon.prefHeight(-1), Math.max(nameHeight, status.prefHeight(-1)))
-                    : Math.max(icon.prefHeight(-1), nameHeight + ROW_GAP + status.prefHeight(nameWidth));
+                    : Math.max(icon.prefHeight(-1), nameHeight + ROW_GAP + status.prefHeight(availableNameWidth));
             return snappedTopInset() + snappedBottomInset() + height;
         }
 
@@ -1077,35 +1243,42 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             double top = snappedTopInset();
             double right = snapPositionX(getWidth() - snappedRightInset());
             boolean beside = statusBesideAt(getWidth());
-            double nameWidth = nameWidth(getWidth(), beside);
-            double nameHeight = nameHeight(nameWidth);
-            double iconWidth = icon.prefWidth(-1);
+            double iconWidth = snappedIconWidth();
             double iconHeight = icon.prefHeight(-1);
-            double nameX = left + iconWidth + GAP;
+            double x = nameX();
+            double availableNameWidth = nameWidth(getWidth(), beside);
+            boolean shouldWrap = maxWordWidth() <= availableNameWidth;
+            if (name.isWrapText() != shouldWrap) {
+                name.setWrapText(shouldWrap);
+            }
+            double nameHeight = measureNameHeight(availableNameWidth, shouldWrap);
             if (beside) {
-                // Snapped first, so rounding cannot push it past the right edge.
-                double statusWidth = snapSizeX(status.prefWidth(-1));
+                double statusWidth = snappedStatusWidth();
                 double statusHeight = status.prefHeight(-1);
                 double height = Math.max(iconHeight, Math.max(nameHeight, statusHeight));
                 place(icon, left, top + (height - iconHeight) / 2, iconWidth, iconHeight);
-                place(name, nameX, top + (height - nameHeight) / 2, nameWidth, nameHeight);
+                place(name, x, top + (height - nameHeight) / 2, availableNameWidth, nameHeight);
                 place(status, right - statusWidth, top + (height - statusHeight) / 2, statusWidth, statusHeight);
             } else {
+                double stackedWidth = Math.max(0, right - x);
                 place(icon, left, top, iconWidth, iconHeight);
-                place(name, nameX, top, nameWidth, nameHeight);
-                place(status, nameX, top + nameHeight + ROW_GAP, nameWidth, status.prefHeight(nameWidth));
+                place(name, x, top, stackedWidth, nameHeight);
+                place(status, x, top + nameHeight + ROW_GAP, stackedWidth, status.prefHeight(stackedWidth));
             }
         }
 
         private void place(Label label, double x, double y, double width, double height) {
-            label.resizeRelocate(snapPositionX(x), snapPositionY(y), snapSizeX(width), snapSizeY(height));
+            label.resizeRelocate(snapPositionX(x), snapPositionY(y),
+                    Math.max(0, snapSizeX(width)), Math.max(0, snapSizeY(height)));
         }
     }
 
     private Node createSessionsSection(LocalDate date, Map<String, StudyGoal> dayGoalsById) {
         VBox section = new VBox(8, sectionTitle("Sessions", "▸"));
-        List<StudySession> studySessions = studyService.getSessionsForDate(date);
-        if (studySessions.isEmpty()) {
+        List<StudySession> studySessions = visibleSessionsByDate.containsKey(date)
+                ? visibleSessionsByDate.get(date)
+                : studyService.getSessionsForDate(date);
+        if (studySessions == null || studySessions.isEmpty()) {
             Label none = new Label("No sessions recorded.");
             TaskStyleUtils.fontItalic(none, 12);
             TaskStyleUtils.textColor(none, TaskStyleUtils.COLOR_MUTED);
@@ -1148,7 +1321,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             if (isOffDay) {
                 studyService.clearOffDay(date);
                 notifySuccess("Off day removed.");
-                refresh();
+                refreshAfterMutation();
             } else if (modalManager != null) {
                 showMarkOffDayModal(date);
             } else {
@@ -1163,7 +1336,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
                     return;
                 }
                 studyService.markOffDay(date, chosenLabel);
-                refresh();
+                refreshAfterMutation();
             }
         });
 
@@ -1179,24 +1352,38 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         reflectionTitle.setGraphic(TaskStyleUtils.iconLabel("✎", 14));
         TaskStyleUtils.fontBold(reflectionTitle, 14);
 
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+        HBox reflectionHeader = new HBox(8, reflectionTitle, spacer);
+        reflectionHeader.setAlignment(Pos.CENTER_LEFT);
+        if (appNavigator != AppNavigator.noOp()) {
+            Hyperlink openDiary = new Hyperlink("Open in Diary");
+            openDiary.setPadding(Insets.EMPTY);
+            TaskStyleUtils.fontSemiBold(openDiary, 12);
+            openDiary.setOnAction(e -> appNavigator.openDiaryDate(date));
+            reflectionHeader.getChildren().add(openDiary);
+        }
+
         try {
-            DailyReflection reflection = studyService.getDailyReflectionForDate(date).orElse(null);
+            DailyReflection reflection = visibleReflectionsByDate.containsKey(date)
+                    ? visibleReflectionsByDate.get(date)
+                    : studyService.getDailyReflectionForDate(date).orElse(null);
             if (reflection != null && reflection.getReflectionText() != null && !reflection.getReflectionText().trim().isEmpty()) {
                 TextArea reflectionArea = new TextArea(reflection.getReflectionText());
                 reflectionArea.setEditable(false);
                 reflectionArea.setPrefRowCount(4);
                 reflectionArea.setWrapText(true);
-                section.getChildren().addAll(reflectionTitle, reflectionArea);
+                section.getChildren().addAll(reflectionHeader, reflectionArea);
             } else {
                 Label noReflectionLabel = new Label("No reflection recorded for this day.");
                 TaskStyleUtils.fontItalic(noReflectionLabel, 12);
                 TaskStyleUtils.textColor(noReflectionLabel, TaskStyleUtils.COLOR_MUTED);
-                section.getChildren().addAll(reflectionTitle, noReflectionLabel);
+                section.getChildren().addAll(reflectionHeader, noReflectionLabel);
             }
         } catch (Exception e) {
             Label errorLabel = new Label("Unable to load reflection data.");
             TaskStyleUtils.textColor(errorLabel, TaskStyleUtils.COLOR_DANGER);
-            section.getChildren().addAll(reflectionTitle, errorLabel);
+            section.getChildren().addAll(reflectionHeader, errorLabel);
         }
 
         return section;
@@ -1382,6 +1569,11 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             TaskStyleUtils.textColor(statusLabel, TaskStyleUtils.OVERDUE_COLOR);
         }
 
+        LocalDate currentToday = today();
+        boolean interactive = !goal.isFailed() && !goal.isDroppedAttempt()
+                && !goal.isAchievedBefore(currentToday)
+                && currentToday.equals(goal.getDate());
+
         Label descriptionLabel = new Label("◎ " + goal.getDescription());
         TaskStyleUtils.fontNormal(descriptionLabel, 13);
         wrap(descriptionLabel);
@@ -1394,16 +1586,53 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         TaskStyleUtils.textColor(attemptLabel,
                 goal.getMissedAttemptCount() > 0 ? TaskStyleUtils.COLOR_ORANGE : TaskStyleUtils.COLOR_MUTED);
 
-        goalBox.getChildren().addAll(statusLabel, descriptionLabel);
+        if (interactive) {
+            CheckBox achievedBox = new CheckBox();
+            achievedBox.setSelected(goal.isAchieved());
+            achievedBox.setAccessibleText("Achieve goal: " + goal.getDescription());
+            achievedBox.setOnAction(e -> {
+                try {
+                    studyService.updateStudyGoalAchievement(goal.getId(), achievedBox.isSelected(), null);
+                    refreshAfterMutation();
+                } catch (Exception ex) {
+                    showError("Could not update goal", ex.getMessage());
+                    refresh();
+                }
+            });
+            HBox titleRow = new HBox(8, achievedBox, descriptionLabel);
+            titleRow.setAlignment(Pos.TOP_LEFT);
+            HBox.setHgrow(descriptionLabel, Priority.ALWAYS);
+            goalBox.getChildren().addAll(statusLabel, titleRow);
+        } else {
+            goalBox.getChildren().addAll(statusLabel, descriptionLabel);
+        }
         if (linkedTask != null) {
-            Label taskLabel = new Label("Task: " + taskTitle(linkedTask));
-            wrap(taskLabel);
-            TaskStyleUtils.fontSemiBold(taskLabel, 11);
-            TaskStyleUtils.textColor(taskLabel, TaskStyleUtils.COLOR_PURPLE);
-            goalBox.getChildren().add(taskLabel);
+            if (appNavigator != AppNavigator.noOp()) {
+                Hyperlink taskLink = new Hyperlink("Task: " + taskTitle(linkedTask));
+                taskLink.setWrapText(true);
+                taskLink.setPadding(Insets.EMPTY);
+                TaskStyleUtils.fontSemiBold(taskLink, 11);
+                taskLink.setOnAction(e -> appNavigator.openTask(linkedTask.getId()));
+                goalBox.getChildren().add(taskLink);
+            } else {
+                Label taskLabel = new Label("Task: " + taskTitle(linkedTask));
+                wrap(taskLabel);
+                TaskStyleUtils.fontSemiBold(taskLabel, 11);
+                TaskStyleUtils.textColor(taskLabel, TaskStyleUtils.COLOR_PURPLE);
+                goalBox.getChildren().add(taskLabel);
+            }
         }
         if (!goal.getCriteria().isEmpty()) {
-            goalBox.getChildren().add(TaskStyleUtils.criteriaChecklist(goal.getCriteria(), null));
+            goalBox.getChildren().add(TaskStyleUtils.criteriaChecklist(goal.getCriteria(),
+                    interactive ? (index, done) -> {
+                        try {
+                            studyService.setGoalCriterionDone(goal.getId(), index, done);
+                            refreshAfterMutation();
+                        } catch (Exception ex) {
+                            showError("Could not update checklist item", ex.getMessage());
+                            refresh();
+                        }
+                    } : null));
         }
         goalBox.getChildren().add(attemptLabel);
         if (goal.isDropped() && goal.getDropReason() != null) {
@@ -1421,7 +1650,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         editBtn.setOnAction(e -> showEditGoalDialog(goal));
         actionBox.getChildren().add(editBtn);
 
-        actionBox.getChildren().add(GoalActions.menu(goal, studyService, today(), this::refresh, modalManager));
+        actionBox.getChildren().add(GoalActions.menu(goal, studyService, currentToday, this::refreshAfterMutation, modalManager));
 
         // Delete button — permanent removal
         Button deleteBtn = new Button("Delete");
@@ -1437,7 +1666,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
                         () -> {
                             studyService.deleteStudyGoal(goal.getId());
                             notifySuccess("Goal deleted.");
-                            refresh();
+                            refreshAfterMutation();
                         });
                 return;
             }
@@ -1450,7 +1679,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             confirmation.showAndWait().ifPresent(response -> {
                 if (response == ButtonType.OK) {
                     studyService.deleteStudyGoal(goal.getId());
-                    refresh();
+                    refreshAfterMutation();
                 }
             });
         });
@@ -1487,7 +1716,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             studyService.markOffDay(date, labelField.getText());
             modalManager.closeTop();
             notifySuccess("Marked as off day.");
-            refresh();
+            refreshAfterMutation();
         });
 
         HBox buttons = new HBox(10, cancelBtn, saveBtn);
@@ -1528,7 +1757,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
                     fields.save(studyService, goal);
                     modalManager.closeTop();
                     notifySuccess("Goal updated.");
-                    refresh();
+                    refreshAfterMutation();
                 } catch (Exception ex) {
                     fields.showError(ex.getMessage());
                 }
@@ -1537,7 +1766,12 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             HBox buttons = new HBox(10, cancelBtn, saveBtn);
             buttons.setAlignment(Pos.CENTER_RIGHT);
             card.getChildren().addAll(title, subtitle, fields.view(), buttons);
-            modalManager.show(card, null, modalManager::closeTop, false);
+            ScrollPane wrapper = new ScrollPane(card);
+            wrapper.setFitToWidth(true);
+            wrapper.getStyleClass().add("transparent-bg");
+            wrapper.setMaxWidth(480);
+            wrapper.setMaxHeight(600);
+            modalManager.show(wrapper, null, modalManager::closeTop, false);
             return;
         }
         Dialog<ButtonType> dialog = new Dialog<>();
@@ -1560,7 +1794,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             }
         });
 
-        dialog.showAndWait().filter(bt -> bt == ButtonType.OK).ifPresent(bt -> refresh());
+        dialog.showAndWait().filter(bt -> bt == ButtonType.OK).ifPresent(bt -> refreshAfterMutation());
     }
 
     static String formatGoalAttemptSummary(StudyGoal goal) {
@@ -1624,6 +1858,11 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
         HBox actionBox = new HBox(8);
         actionBox.setAlignment(Pos.CENTER_RIGHT);
 
+        Button detailsBtn = new Button("Details");
+        detailsBtn.getStyleClass().addAll("btn-primary", "btn-small");
+        detailsBtn.setOnAction(e -> SessionDetailsModal.show(
+                session, dayGoalsById, tasksById, appNavigator, modalManager, null, null));
+
         Button deleteBtn = new Button("Delete");
         deleteBtn.setGraphic(TaskStyleUtils.iconLabel("✕", 12));
         deleteBtn.getStyleClass().addAll("btn-danger", "btn-small");
@@ -1637,6 +1876,7 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
                         () -> {
                             studyService.deleteStudySession(session.getId());
                             notifySuccess("Session deleted.");
+                            appNavigator.notifySessionDeleted(session.getId());
                             refresh();
                         });
                 return;
@@ -1649,15 +1889,34 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
             confirmation.showAndWait().ifPresent(response -> {
                 if (response == ButtonType.OK) {
                     studyService.deleteStudySession(session.getId());
+                    appNavigator.notifySessionDeleted(session.getId());
                     refresh();
                 }
             });
         });
 
-        actionBox.getChildren().add(deleteBtn);
+        actionBox.getChildren().addAll(detailsBtn, deleteBtn);
         sessionBox.getChildren().add(actionBox);
+        sessionBox.setCursor(javafx.scene.Cursor.HAND);
+        sessionBox.setOnMouseClicked(e -> {
+            if (e.getButton() == javafx.scene.input.MouseButton.PRIMARY && !isClickInsideButton(e.getTarget(), sessionBox)) {
+                SessionDetailsModal.show(session, dayGoalsById, tasksById, appNavigator, modalManager, null, null);
+            }
+        });
 
         return sessionBox;
+    }
+
+    private static boolean isClickInsideButton(Object target, Node boundary) {
+        if (!(target instanceof Node node)) {
+            return false;
+        }
+        for (Node current = node; current != null && current != boundary; current = current.getParent()) {
+            if (current instanceof ButtonBase) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1762,10 +2021,10 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
                     Task linkedTask = taskCombo.getValue();
                     studyService.addStudyGoal(goalDescription, date,
                             linkedTask != null ? linkedTask.getId() : null, criteriaArea.getText());
-                    selectedDate = date;
+                    requested = requested.withSelection(date);
                     modalManager.closeTop();
                     notifySuccess("Goal planned.");
-                    refresh();
+                    refreshAfterMutation();
                 } catch (Exception ex) {
                     errorLabel.setText(ex.getMessage() != null ? ex.getMessage() : "Could not add goal.");
                     errorLabel.setVisible(true);
@@ -1778,7 +2037,12 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
 
             card.getChildren().addAll(title, subtitle, instructionLabel, goalTextArea,
                     criteriaLabel, criteriaArea, taskLabel, taskCombo, errorLabel, buttons);
-            modalManager.show(card, goalTextArea, modalManager::closeTop, false);
+            ScrollPane wrapper = new ScrollPane(card);
+            wrapper.setFitToWidth(true);
+            wrapper.getStyleClass().add("transparent-bg");
+            wrapper.setMaxWidth(500);
+            wrapper.setMaxHeight(600);
+            modalManager.show(wrapper, goalTextArea, modalManager::closeTop, false);
             return;
         }
 
@@ -1820,13 +2084,18 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
                     Task linkedTask = taskCombo.getValue();
                     studyService.addStudyGoal(goalDescription, date,
                             linkedTask != null ? linkedTask.getId() : null, criteriaArea.getText());
-                    selectedDate = date;
-                    refresh();
+                    requested = requested.withSelection(date);
+                    refreshAfterMutation();
                 } catch (Exception e) {
                     showError("Failed to add study goal", e.getMessage());
                 }
             }
         });
+    }
+
+    private void refreshAfterMutation() {
+        appNavigator.notifyDataChanged();
+        refresh();
     }
 
     private String taskTitle(Task task) {
@@ -1858,14 +2127,25 @@ public class CalendarViewPanel extends BorderPane implements RefreshablePanel {
 
     @Override
     public void onNewAction() {
-        LocalDate target = selectedDate != null && !selectedDate.isBefore(today()) ? selectedDate : today();
+        LocalDate selectedDate = displayed.selectedDate();
+        LocalDate target = !selectedDate.isBefore(today()) ? selectedDate : today();
         showAddGoalDialog(target, null);
     }
 
     @Override
     public void updateDisplay() {
-        logger.debug("CalendarViewPanel.updateDisplay() called for {} around {}", viewMode, anchor);
+        logger.debug("CalendarViewPanel.updateDisplay() called for {} around {}", requested.mode(), requested.anchor());
         refresh();
+    }
+
+    @Override
+    public void saveLayoutPreferences() {
+        if (uiPreferences != null && mainSplitPane != null && !mainSplitPane.getDividers().isEmpty()) {
+            double pos = mainSplitPane.getDividers().getFirst().getPosition();
+            if (Double.isFinite(pos) && pos > 0.05 && pos < 0.95) {
+                uiPreferences.setDividerPosition(UiPreferences.DIVIDER_CALENDAR, pos);
+            }
+        }
     }
 
     @Override

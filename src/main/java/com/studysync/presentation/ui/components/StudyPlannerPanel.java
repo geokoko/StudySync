@@ -10,8 +10,10 @@ import com.studysync.domain.entity.StudySession;
 import com.studysync.domain.entity.DailyReflection;
 import com.studysync.domain.entity.Task;
 import com.studysync.domain.valueobject.TaskStatus;
+import com.studysync.presentation.ui.AppNavigator;
 import com.studysync.presentation.ui.ModalManager;
 import com.studysync.presentation.ui.ToastHost;
+import com.studysync.presentation.ui.UiPreferences;
 import javafx.animation.PauseTransition;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -51,6 +53,10 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
     private final ModalManager modalManager;
     private final ToastHost toastHost;
     private final Runnable onSessionStateChanged;
+    private final UiPreferences uiPreferences;
+    private final AppNavigator appNavigator;
+    private final TaskCompletionFlow taskCompletionFlow;
+    private final ReflectionEditor reflectionEditor;
 
     // Navigation state — the date currently displayed in the planner
     private LocalDate displayDate;
@@ -101,6 +107,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
     private Label sessionStatusLabel;
     private Label sessionLinkLabel;
     private ComboBox<Object> sessionLinkCombo;
+    private SplitPane mainSplitPane;
 
     // ──────────────────────────────────────────────
     // CONSTRUCTION
@@ -125,6 +132,16 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
                              Consumer<Node> showModal, Runnable closeModal,
                              ModalManager modalManager, ToastHost toastHost,
                              Runnable onSessionStateChanged, boolean loadImmediately) {
+        this(studyService, dateTimeService, taskService, showModal, closeModal,
+                modalManager, toastHost, onSessionStateChanged, null, AppNavigator.noOp(), loadImmediately);
+    }
+
+    public StudyPlannerPanel(StudyService studyService, DateTimeService dateTimeService,
+                             TaskService taskService,
+                             Consumer<Node> showModal, Runnable closeModal,
+                             ModalManager modalManager, ToastHost toastHost,
+                             Runnable onSessionStateChanged, UiPreferences uiPreferences,
+                             AppNavigator appNavigator, boolean loadImmediately) {
         this.studyService = studyService;
         this.dateTimeService = dateTimeService;
         this.taskService = taskService;
@@ -133,6 +150,11 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         this.modalManager = modalManager;
         this.toastHost = toastHost;
         this.onSessionStateChanged = onSessionStateChanged;
+        this.uiPreferences = uiPreferences;
+        this.appNavigator = appNavigator != null ? appNavigator : AppNavigator.noOp();
+        this.taskCompletionFlow = new TaskCompletionFlow(
+                studyService, taskService, dateTimeService, modalManager, showModal, closeModal);
+        this.reflectionEditor = new ReflectionEditor(studyService, this.appNavigator::notifyDataChanged);
         this.displayDate = dateTimeService.getCurrentDate();
 
         VBox mainContent = new VBox(20);
@@ -161,13 +183,6 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
 
     private void initializeComponents(VBox mainContent) {
         createHeader(mainContent);
-        GridPane columns = new GridPane();
-        columns.setHgap(20);
-        ColumnConstraints main = new ColumnConstraints();
-        main.setPercentWidth(56);
-        ColumnConstraints side = new ColumnConstraints();
-        side.setPercentWidth(44);
-        columns.getColumnConstraints().addAll(main, side);
 
         VBox goals = new VBox(12);
         goals.setMinWidth(0);
@@ -187,8 +202,13 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         goals.getChildren().addAll(goalsHeader, createGoalListToolbar(), goalsContainer, unlinkedRetriesContainer);
         installPlanningDropTarget(goals);
 
+        VBox goalsColumn = new VBox(goals);
+        goalsColumn.setMinWidth(0);
+        goalsColumn.setPadding(new Insets(0, 10, 0, 0));
+
         VBox sidebar = new VBox(20);
         sidebar.setMinWidth(0);
+        sidebar.setPadding(new Insets(0, 0, 0, 10));
         VBox needsPlan = new VBox(10);
         needsPlan.setPadding(new Insets(20));
         needsPlan.getStyleClass().add("section-card");
@@ -200,11 +220,14 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         needsPlan.getChildren().addAll(title, needsPlanHint, needsPlanContainer);
         sidebar.getChildren().add(needsPlan);
         createSessionSection(sidebar);
-        columns.add(goals, 0, 0);
-        columns.add(sidebar, 1, 0);
-        GridPane.setValignment(goals, javafx.geometry.VPos.TOP);
-        GridPane.setFillHeight(goals, false); // as tall as its goals, not as the other column
-        mainContent.getChildren().add(columns);
+
+        mainSplitPane = new SplitPane(goalsColumn, sidebar);
+        mainSplitPane.setMinWidth(0);
+        mainSplitPane.getStyleClass().add("transparent-bg");
+        double initialDivider = uiPreferences != null
+                ? uiPreferences.getDividerPosition(UiPreferences.DIVIDER_PLANNER, 0.56) : 0.56;
+        mainSplitPane.setDividerPositions(initialDivider);
+        mainContent.getChildren().add(mainSplitPane);
         createReflectionSection(mainContent);
     }
 
@@ -221,10 +244,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         prevBtn.setGraphic(TaskStyleUtils.iconLabel("\u25C0", 14));
         prevBtn.setAccessibleText("Previous day");
         prevBtn.getStyleClass().add("btn-primary");
-        prevBtn.setOnAction(e -> {
-            displayDate = displayDate.minusDays(1);
-            updateDisplay();
-        });
+        prevBtn.setOnAction(e -> navigateToDate(displayDate.minusDays(1)));
 
         dateNavLabel = new Label();
         TaskStyleUtils.fontBold(dateNavLabel, 22);
@@ -236,19 +256,13 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         nextBtn.setGraphic(TaskStyleUtils.iconLabel("\u25B6", 14));
         nextBtn.setAccessibleText("Next day");
         nextBtn.getStyleClass().add("btn-primary");
-        nextBtn.setOnAction(e -> {
-            displayDate = displayDate.plusDays(1);
-            updateDisplay();
-        });
+        nextBtn.setOnAction(e -> navigateToDate(displayDate.plusDays(1)));
 
         Button todayBtn = new Button();
         todayBtn.setGraphic(TaskStyleUtils.iconLabel("\u00BB", 14));
         todayBtn.setText("Today");
         todayBtn.getStyleClass().add("btn-success");
-        todayBtn.setOnAction(e -> {
-            displayDate = dateTimeService.getCurrentDate();
-            updateDisplay();
-        });
+        todayBtn.setOnAction(e -> navigateToDate(dateTimeService.getCurrentDate()));
 
         navRow.getChildren().addAll(prevBtn, dateNavLabel, nextBtn, todayBtn);
 
@@ -394,23 +408,40 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
     }
 
     private void createReflectionSection(VBox mainContent) {
-        VBox reflectionSection = new VBox(15);
+        VBox reflectionSection = new VBox(12);
         reflectionSection.getStyleClass().add("section-card");
         reflectionSection.setPadding(new Insets(20));
 
         Label reflectionTitle = new Label("Daily Reflection");
         TaskStyleUtils.fontBold(reflectionTitle, 18);
 
-        reflectionArea = new TextArea();
+        Region headerSpacer = new Region();
+        HBox.setHgrow(headerSpacer, Priority.ALWAYS);
+        HBox reflectionHeader = new HBox(10, reflectionTitle, headerSpacer);
+        reflectionHeader.setAlignment(Pos.CENTER_LEFT);
+        if (appNavigator != AppNavigator.noOp()) {
+            Hyperlink openInDiary = new Hyperlink("Open in Diary");
+            openInDiary.setPadding(Insets.EMPTY);
+            TaskStyleUtils.fontSemiBold(openInDiary, 12);
+            openInDiary.setOnAction(e -> {
+                if (reflectionEditor.flush()) {
+                    appNavigator.openDiaryDate(displayDate);
+                }
+            });
+            reflectionHeader.getChildren().add(openInDiary);
+        }
+
+        reflectionArea = reflectionEditor.getTextArea();
         reflectionArea.setPromptText("What helped you focus today? What distracted you? One thing to improve tomorrow?");
         reflectionArea.setPrefRowCount(4);
-        reflectionArea.setWrapText(true);
 
-        Button saveReflectionBtn = new Button("Save Reflection");
-        saveReflectionBtn.getStyleClass().add("btn-purple");
-        saveReflectionBtn.setOnAction(e -> saveReflection());
+        Region footerSpacer = new Region();
+        HBox.setHgrow(footerSpacer, Priority.ALWAYS);
+        HBox reflectionFooter = new HBox(10, reflectionEditor.getWordCountLabel(), footerSpacer,
+                reflectionEditor.getStatusLabel());
+        reflectionFooter.setAlignment(Pos.CENTER_LEFT);
 
-        reflectionSection.getChildren().addAll(reflectionTitle, reflectionArea, saveReflectionBtn);
+        reflectionSection.getChildren().addAll(reflectionHeader, reflectionArea, reflectionFooter);
         mainContent.getChildren().add(reflectionSection);
     }
 
@@ -692,6 +723,15 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
             } else {
                 rows.getChildren().setAll(retries.stream().map(goal -> (Node) buildTaskRetryRow(goal, this)).toList());
             }
+            if (modalManager != null) {
+                if (modalManager.isTopContent(wrapper)) {
+                    return;
+                }
+                if (modalManager.contains(wrapper)) {
+                    modalManager.reveal(wrapper);
+                    return;
+                }
+            }
             showModal.accept(wrapper);
         }
     }
@@ -702,6 +742,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
      * open and inviting the same save twice.
      */
     private String refreshAfterChange() {
+        appNavigator.notifyDataChanged();
         try {
             updateTasksDisplay();
             updateProgress();
@@ -983,165 +1024,8 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         return complete;
     }
 
-    /**
-     * Completes a task from its goal heading. A plain task with nothing pending completes at once,
-     * as the task list's Done does; otherwise (subtasks or a parent completing with it, a recurring
-     * task, or pending goals) a dialog says what else changes and asks what to do with the goals
-     * still pending, which would otherwise be swept to missed.
-     */
     private void startTaskCompletion(Task task, String title) {
-        startTaskCompletion(task, title, null);
-    }
-
-    /** {@code notice}, when set, explains why the dialog is shown again; it always shows the dialog. */
-    private void startTaskCompletion(Task task, String title, String notice) {
-        TaskService.CompletionPreview subtasks;
-        StudyService.PendingTaskGoals pending;
-        try {
-            subtasks = taskService.previewTaskCompletion(task);
-            pending = studyService.previewPendingGoalsForCompletion(task);
-        } catch (Exception ex) {
-            showPlannerError("Could not complete task: " + ex.getMessage());
-            return;
-        }
-        if (notice == null && subtasks.unfinishedSubtasks() == 0 && pending.isEmpty() && !task.isRecurring()
-                && pending.completedParent() == null) {
-            try {
-                studyService.completeTask(task, pending, StudyService.PendingGoalChoice.LEAVE);
-            } catch (Exception ex) {
-                showPlannerError("Could not complete task: " + ex.getMessage());
-                return;
-            }
-            refreshAfterChange();
-            return;
-        }
-        showCompleteTaskDialog(task, title, subtasks, pending, notice);
-    }
-
-    private void showCompleteTaskDialog(Task task, String title, TaskService.CompletionPreview subtasks,
-                                        StudyService.PendingTaskGoals pending, String notice) {
-        VBox content = new VBox(12);
-        content.setPadding(new Insets(20));
-        content.getStyleClass().add("modal-content");
-        content.setMaxWidth(480);
-        content.setMaxHeight(Region.USE_PREF_SIZE);
-        Label header = new Label("Complete \u201C" + title + "\u201D?");
-        header.setWrapText(true);
-        TaskStyleUtils.fontBold(header, 16);
-        content.getChildren().add(header);
-        if (notice != null) {
-            Label reloaded = new Label(notice);
-            reloaded.setWrapText(true);
-            TaskStyleUtils.fontNormal(reloaded, 12);
-            TaskStyleUtils.textColor(reloaded, TaskStyleUtils.DUE_TODAY_COLOR);
-            content.getChildren().add(reloaded);
-        }
-
-        if (subtasks.unfinishedSubtasks() > 0) {
-            String text = "This also completes " + count(subtasks.unfinishedSubtasks(), "unfinished subtask");
-            if (subtasks.recurringSubtasks() > 0) {
-                text += "; " + subtasks.recurringSubtasks() + " of them "
-                        + (subtasks.recurringSubtasks() == 1 ? "is" : "are") + " recurring and will stop repeating";
-            }
-            content.getChildren().add(mutedLabel(text + "."));
-        }
-        if (task.isRecurring()) {
-            content.getChildren().add(mutedLabel("It repeats: completing it ends all its future occurrences."));
-        }
-        Task parent = pending.completedParent();
-        if (parent != null) {
-            content.getChildren().add(mutedLabel("This also completes its parent \u201C" + parent.getTitle()
-                    + "\u201D, as its last unfinished subtask."));
-        }
-
-        ToggleGroup choices = new ToggleGroup();
-        if (!pending.isEmpty()) {
-            List<StudyGoal> goals = Stream.concat(pending.today().stream(), pending.later().stream()).toList();
-            Label intro = new Label(count(goals.size(), "goal") + " still pending:");
-            TaskStyleUtils.fontSemiBold(intro, 13);
-            VBox list = new VBox(2);
-            goals.forEach(goal -> list.getChildren().add(mutedLabel("\u2022 " + goal.getDescription()
-                    + otherTaskSuffix(goal, task, parent) + " \u00B7 "
-                    + (goal.getDate().equals(pending.date()) ? "today"
-                    : goal.getDate().format(DateTimeFormatter.ofPattern("EEE, MMM d"))))));
-            VBox options = new VBox(6);
-            if (!pending.today().isEmpty()) {
-                options.getChildren().add(choice(choices, StudyService.PendingGoalChoice.MARK_TODAY_DONE,
-                        pending.later().isEmpty() ? "Mark them done"
-                                : "Mark today's goals done and drop the later ones"));
-            }
-            options.getChildren().addAll(
-                    choice(choices, StudyService.PendingGoalChoice.DROP,
-                            (goals.size() == 1 ? "Drop it" : "Drop them") + " (no credit, no penalty)"),
-                    choice(choices, StudyService.PendingGoalChoice.LEAVE,
-                            "Leave " + (goals.size() == 1 ? "it" : "them") + " pending (missed if not done)"));
-            choices.selectToggle(choices.getToggles().getFirst());
-            content.getChildren().addAll(intro, list, options);
-        }
-
-        Label error = new Label();
-        error.setWrapText(true);
-        TaskStyleUtils.textColor(error, TaskStyleUtils.COLOR_DANGER);
-        error.setVisible(false);
-        error.setManaged(false);
-        Button complete = new Button("Complete task");
-        complete.getStyleClass().add("btn-success");
-        complete.setOnAction(event -> {
-            StudyService.PendingGoalChoice choice = choices.getSelectedToggle() == null
-                    ? StudyService.PendingGoalChoice.LEAVE
-                    : (StudyService.PendingGoalChoice) choices.getSelectedToggle().getUserData();
-            try {
-                studyService.completeTask(task, pending, choice);
-            } catch (Exception ex) {
-                if (!pending.date().equals(dateTimeService.getCurrentDate())) {
-                    // A new day: "today" and "later" moved, so show what is pending now and ask again.
-                    startTaskCompletion(task, title, ex.getMessage());
-                    return;
-                }
-                error.setText("Could not complete task: " + ex.getMessage());
-                error.setVisible(true);
-                error.setManaged(true);
-                return;
-            }
-            closeModal.run();
-            refreshAfterChange();
-        });
-        Button cancel = new Button("Cancel");
-        cancel.getStyleClass().add("btn-cancel");
-        cancel.setOnAction(event -> closeModal.run());
-        HBox buttons = new HBox(10, cancel, complete);
-        buttons.setAlignment(Pos.CENTER_RIGHT);
-        content.getChildren().addAll(error, buttons);
-
-        ScrollPane wrapper = new ScrollPane(content);
-        wrapper.setFitToWidth(true);
-        wrapper.getStyleClass().add("transparent-bg");
-        wrapper.setMaxWidth(500);
-        wrapper.setMaxHeight(600);
-        showModal.accept(wrapper);
-    }
-
-    /** " (Parent)" or " (Subtask)" for a goal of another task than the one being completed. */
-    private String otherTaskSuffix(StudyGoal goal, Task task, Task parent) {
-        if (task.getId().equals(goal.getTaskId())) {
-            return "";
-        }
-        Task owner = parent != null && parent.getId().equals(goal.getTaskId())
-                ? parent : tasksById.get(goal.getTaskId());
-        return owner == null ? "" : " (" + owner.getTitle() + ")";
-    }
-
-    private static RadioButton choice(ToggleGroup group, StudyService.PendingGoalChoice value, String text) {
-        RadioButton button = new RadioButton(text);
-        button.setWrapText(true);
-        button.setUserData(value);
-        button.setToggleGroup(group);
-        return button;
-    }
-
-    /** "1 subtask", "3 subtasks". */
-    private static String count(int n, String noun) {
-        return n + " " + noun + (n == 1 ? "" : "s");
+        taskCompletionFlow.completeTask(task, title, tasksById, this::refreshAfterChange, this::showPlannerError);
     }
 
     /** A group heading with the task's planned/done summary, or a status's goal count. */
@@ -1191,6 +1075,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         check.setOnAction(e -> {
             try {
                 studyService.updateStudyGoalAchievement(goal.getId(), check.isSelected(), null);
+                appNavigator.notifyDataChanged();
             } catch (Exception ex) {
                 showPlannerError("Could not update goal: " + ex.getMessage());
             }
@@ -1225,9 +1110,19 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         VBox textBox = new VBox(4, titleLine);
         textBox.setMinWidth(0);
         if (showTask && linkedTask != null) {
-            Label taskLabel = mutedLabel("Task: " + taskTitle(linkedTask));
-            taskLabel.setMinWidth(0);
-            textBox.getChildren().add(taskLabel);
+            if (appNavigator != AppNavigator.noOp()) {
+                Hyperlink taskLink = new Hyperlink("Task: " + taskTitle(linkedTask));
+                taskLink.setWrapText(true);
+                taskLink.setMinWidth(0);
+                taskLink.setPadding(Insets.EMPTY);
+                TaskStyleUtils.fontSemiBold(taskLink, 12);
+                taskLink.setOnAction(e -> appNavigator.openTask(linkedTask.getId()));
+                textBox.getChildren().add(taskLink);
+            } else {
+                Label taskLabel = mutedLabel("Task: " + taskTitle(linkedTask));
+                taskLabel.setMinWidth(0);
+                textBox.getChildren().add(taskLabel);
+            }
         }
         if (!goal.getCriteria().isEmpty()) {
             textBox.getChildren().add(TaskStyleUtils.criteriaChecklist(goal.getCriteria(),
@@ -1263,7 +1158,10 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
     private MenuButton goalActions(StudyGoal goal, Runnable afterChange) {
         return GoalActions.menu(goal, studyService, dateTimeService.getCurrentDate(), afterChange != null
                 ? afterChange : () -> {
-                    closeModal.run();
+                    if (modalManager == null) {
+                        closeModal.run();
+                    }
+                    appNavigator.notifyDataChanged();
                     updateTasksDisplay();
                     updateProgress();
                 }, modalManager);
@@ -1307,7 +1205,16 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         btnRow.setAlignment(Pos.CENTER_RIGHT);
 
         content.getChildren().addAll(headerLabel, fields.view(), btnRow);
-        showModal.accept(content);
+        ScrollPane wrapper = new ScrollPane(content);
+        wrapper.setFitToWidth(true);
+        wrapper.getStyleClass().add("transparent-bg");
+        wrapper.setMaxWidth(470);
+        wrapper.setMaxHeight(600);
+        if (modalManager != null) {
+            modalManager.show(wrapper, null, onCancel, false);
+        } else {
+            showModal.accept(wrapper);
+        }
     }
 
     private String formatAttemptSummary(StudyGoal goal) {
@@ -1331,6 +1238,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         return (index, ticked) -> {
             try {
                 studyService.setGoalCriterionDone(goal.getId(), index, ticked);
+                appNavigator.notifyDataChanged();
             } catch (Exception ex) {
                 showPlannerError("Could not update checklist: " + ex.getMessage());
             }
@@ -1366,7 +1274,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         if (sessionsFlowPane.getChildren().isEmpty()) {
             Label none = new Label("No sessions for this date.");
             TaskStyleUtils.fontNormal(none, 13);
-            TaskStyleUtils.textColor(none, "#7f8c8d");
+            TaskStyleUtils.textColor(none, TaskStyleUtils.COLOR_MUTED);
             sessionsFlowPane.getChildren().add(none);
         }
     }
@@ -1389,19 +1297,19 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
 
         Label durationLabel = new Label(session.getDurationMinutes() + " min");
         TaskStyleUtils.fontNormal(durationLabel, 11);
-        TaskStyleUtils.textColor(durationLabel, "#7f8c8d");
+        TaskStyleUtils.textColor(durationLabel, TaskStyleUtils.COLOR_MUTED);
 
         // Focus stars (compact)
         StringBuilder stars = new StringBuilder();
         for (int i = 1; i <= 5; i++) stars.append(i <= session.getFocusLevel() ? "\u2605" : "\u2606");
         Label focusLabel = new Label(stars.toString());
         TaskStyleUtils.fontEmoji(focusLabel, 12);
-        TaskStyleUtils.textColor(focusLabel, "#f39c12");
+        TaskStyleUtils.textColor(focusLabel, TaskStyleUtils.COLOR_WARNING);
 
         Label pointsLabel = new Label(session.getPointsEarned() + " pts");
         pointsLabel.setGraphic(TaskStyleUtils.iconLabel("\u2666", 11));
         TaskStyleUtils.fontSemiBold(pointsLabel, 11);
-        TaskStyleUtils.textColor(pointsLabel, "#27ae60");
+        TaskStyleUtils.textColor(pointsLabel, TaskStyleUtils.COLOR_SUCCESS);
 
         // Action buttons row
         HBox btnRow = new HBox(5);
@@ -1424,6 +1332,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
                         "btn-danger",
                         () -> {
                             studyService.deleteStudySession(session.getId());
+                            appNavigator.notifyDataChanged();
                             if (toastHost != null) {
                                 toastHost.success("Session deleted.");
                             }
@@ -1438,6 +1347,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
             alert.showAndWait().ifPresent(bt -> {
                 if (bt == ButtonType.OK) {
                     studyService.deleteStudySession(session.getId());
+                    appNavigator.notifyDataChanged();
                     updateSessionsDisplay();
                 }
             });
@@ -1533,7 +1443,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         Label statusLabel = new Label(session.isActive() ? "Active, not completed" : "Incomplete session");
         statusLabel.setGraphic(TaskStyleUtils.iconLabel(session.isActive() ? "\u23F3" : "\u26A0", 11));
         TaskStyleUtils.fontBold(statusLabel, 11);
-        TaskStyleUtils.textColor(statusLabel, "#d35400");
+        TaskStyleUtils.textColor(statusLabel, TaskStyleUtils.COLOR_ORANGE);
 
         Label timeLabel = new Label(startStr + "\u2013" + endStr);
         timeLabel.setGraphic(TaskStyleUtils.iconLabel("\u23F0", 12));
@@ -1557,6 +1467,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         deleteBtn.setOnAction(e -> {
             Runnable performDelete = () -> {
                 studyService.deleteStudySession(session.getId());
+                appNavigator.notifyDataChanged();
                 if (currentSession != null && currentSession.getId().equals(session.getId())) {
                     sessionNotesAutosave.stop();
                     currentSession = null;
@@ -1622,8 +1533,10 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
                 : "Create a new study goal");
         TaskStyleUtils.fontBold(headerLabel, 16);
 
-        // Date
-        DatePicker datePicker = new DatePicker(displayDate);
+        // Date — default to max(displayDate, today) so adding from a past date never pre-fills an invalid past date.
+        LocalDate currentToday = dateTimeService.getCurrentDate();
+        LocalDate defaultDate = displayDate.isBefore(currentToday) ? currentToday : displayDate;
+        DatePicker datePicker = new DatePicker(defaultDate);
         datePicker.setDayCellFactory(picker -> new DateCell() {
             @Override
             public void updateItem(LocalDate item, boolean empty) {
@@ -1705,18 +1618,25 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         cancelBtn.getStyleClass().add("btn-cancel");
         cancelBtn.setOnAction(e -> onCancel.run());
 
+        Label errorLabel = new Label();
+        errorLabel.setWrapText(true);
+        errorLabel.setGraphic(TaskStyleUtils.iconLabel("\u26A0", 12));
+        TaskStyleUtils.textColor(errorLabel, TaskStyleUtils.COLOR_DANGER);
+        errorLabel.setVisible(false);
+        errorLabel.setManaged(false);
+
         okBtn.setOnAction(e -> {
             String desc = descArea.getText().trim();
             if (desc.isEmpty()) return;
-            LocalDate date = datePicker.getValue() != null ? datePicker.getValue() : displayDate;
-            String taskId = taskCombo.getValue() != null ? taskCombo.getValue().getId() : null;
             try {
+                TaskStyleUtils.commitDatePicker(datePicker);
+                LocalDate date = datePicker.getValue() != null ? datePicker.getValue() : defaultDate;
+                String taskId = taskCombo.getValue() != null ? taskCombo.getValue().getId() : null;
                 studyService.addStudyGoal(desc, date, taskId, criteriaArea.getText());
             } catch (Exception ex) {
-                Label err = new Label(ex.getMessage());
-                err.setGraphic(TaskStyleUtils.iconLabel("\u26A0", 12));
-                TaskStyleUtils.textColor(err, "#e74c3c");
-                content.getChildren().add(err);
+                errorLabel.setText(ex.getMessage() != null ? ex.getMessage() : "Could not add goal.");
+                errorLabel.setVisible(true);
+                errorLabel.setManaged(true);
                 return;
             }
             onAdded.accept(refreshAfterChange());
@@ -1724,9 +1644,18 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
 
         HBox btnRow = new HBox(10, cancelBtn, okBtn);
         btnRow.setAlignment(Pos.CENTER_RIGHT);
-        content.getChildren().add(btnRow);
+        content.getChildren().addAll(errorLabel, btnRow);
 
-        showModal.accept(content);
+        ScrollPane wrapper = new ScrollPane(content);
+        wrapper.setFitToWidth(true);
+        wrapper.getStyleClass().add("transparent-bg");
+        wrapper.setMaxWidth(470);
+        wrapper.setMaxHeight(600);
+        if (modalManager != null) {
+            modalManager.show(wrapper, descArea, onCancel, false);
+        } else {
+            showModal.accept(wrapper);
+        }
     }
 
     /**
@@ -1760,6 +1689,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         focusSlider.setShowTickLabels(true);
         focusSlider.setShowTickMarks(true);
         focusSlider.setMajorTickUnit(1);
+        focusSlider.setMinorTickCount(0);
         focusSlider.setSnapToTicks(true);
 
         Label focusWarning = new Label("Average focus.");
@@ -1768,7 +1698,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         TaskStyleUtils.textColor(focusWarning, TaskStyleUtils.COLOR_WARNING);
 
         focusSlider.valueProperty().addListener((obs, o, nv) -> {
-            int lv = nv.intValue();
+            int lv = (int) Math.round(nv.doubleValue());
             if (lv <= 2) {
                 focusWarning.setText("Low focus \u2014 this session scores less per minute.");
                 focusWarning.setGraphic(TaskStyleUtils.iconLabel("\u26A0", 11));
@@ -1813,7 +1743,8 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
             try {
                 sessionNotesAutosave.stop();
                 currentSession.setSessionText(sessionTextArea.getText());
-                StudySessionEnd sessionEnd = new StudySessionEnd((int) focusSlider.getValue(), notesArea.getText());
+                StudySessionEnd sessionEnd = new StudySessionEnd(
+                        (int) Math.round(focusSlider.getValue()), notesArea.getText());
                 studyService.endStudySession(currentSession, sessionEnd);
                 stopSessionTimer();
                 currentSession = null;
@@ -1822,6 +1753,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
                 closeModal.run();
                 updateSessionsDisplay();
                 updateProgress();
+                appNavigator.notifyDataChanged();
                 notifySessionStateChanged();
                 if (toastHost != null) {
                     toastHost.success("Study session completed.");
@@ -1848,200 +1780,10 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         }
     }
 
-    /** Full session-details modal — identical to old implementation. */
+    /** Opens the shared compact Session Details modal showing live notes and end-of-session summary. */
     private void showSessionDetails(StudySession session) {
-        VBox mainContent = new VBox(20);
-        mainContent.setPadding(new Insets(20));
-        mainContent.getStyleClass().add("modal-card");
-        mainContent.setMaxWidth(700);
-        mainContent.setMaxHeight(600);
-
-        createSessionHeader(session, mainContent);
-
-        TabPane detailsTabs = new TabPane();
-        detailsTabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
-        Tab overviewTab = new Tab("Overview", createOverviewTab(session));
-        overviewTab.setGraphic(TaskStyleUtils.iconLabel("\u25CE", 12));
-        Tab progressTab = new Tab("Progress", createProgressTab(session));
-        progressTab.setGraphic(TaskStyleUtils.iconLabel("\u25CE", 12));
-        Tab notesTab = new Tab("Notes", createNotesTab(session));
-        notesTab.setGraphic(TaskStyleUtils.iconLabel("\u25AA", 12));
-        Tab perfTab = new Tab("Performance", createPerformanceTab(session));
-        perfTab.setGraphic(TaskStyleUtils.iconLabel("\u21AF", 12));
-        detailsTabs.getTabs().addAll(overviewTab, progressTab, notesTab, perfTab
-        );
-        mainContent.getChildren().add(detailsTabs);
-
-        Button closeButton = new Button("Close");
-        closeButton.getStyleClass().add("btn-primary");
-        closeButton.setOnAction(e -> closeModal.run());
-        HBox btnBox = new HBox(closeButton);
-        btnBox.setAlignment(Pos.CENTER_RIGHT);
-        mainContent.getChildren().add(btnBox);
-
-        ScrollPane scrollPane = new ScrollPane(mainContent);
-        scrollPane.setFitToWidth(true);
-        scrollPane.getStyleClass().add("transparent-bg");
-        scrollPane.setMaxWidth(720);
-        scrollPane.setMaxHeight(650);
-        showModal.accept(scrollPane);
-    }
-
-    // ──────────────────────────────────────────────
-    // SESSION DETAIL TABS (carried over)
-    // ──────────────────────────────────────────────
-
-    private void createSessionHeader(StudySession session, VBox mainContent) {
-        VBox header = new VBox(10);
-        header.getStyleClass().add("session-details-header");
-
-        Label sessionTitle = new Label("Study Session");
-        Label sessionIcon = TaskStyleUtils.iconLabel("\u270E", 24);
-        TaskStyleUtils.textColor(sessionIcon, "#ffffff");
-        sessionTitle.setGraphic(sessionIcon);
-        TaskStyleUtils.fontBold(sessionTitle, 24);
-        TaskStyleUtils.textColor(sessionTitle, "#ffffff");
-
-        Label dateTime = new Label(
-                session.getDate().format(DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy")) +
-                " • " + (session.getStartTime() != null
-                        ? session.getStartTime().format(DateTimeFormatter.ofPattern("HH:mm")) : "N/A"));
-        TaskStyleUtils.fontNormal(dateTime, 16);
-        TaskStyleUtils.textColor(dateTime, "#f8f9fa");
-
-        HBox metrics = new HBox(30);
-        metrics.setAlignment(Pos.CENTER_LEFT);
-        metrics.getChildren().addAll(
-                createMetricBox("\u231A", session.getDurationMinutes() + " min", "Duration"),
-                createMetricBox("\u25CE",
-                        "\u2605".repeat(session.getFocusLevel()) + "\u2606".repeat(5 - session.getFocusLevel()),
-                        "Focus"),
-                createMetricBox("\u2666", session.getPointsEarned() + " pts", "Points")
-        );
-
-        header.getChildren().addAll(sessionTitle, dateTime, metrics);
-        mainContent.getChildren().add(header);
-    }
-
-    private VBox createMetricBox(String icon, String value, String label) {
-        VBox box = new VBox(5);
-        box.setAlignment(Pos.CENTER);
-        Label iconL = new Label(icon);
-        TaskStyleUtils.fontEmoji(iconL, 20);
-        TaskStyleUtils.textColor(iconL, "#ffffff");
-        Label valueL = new Label(value);
-        TaskStyleUtils.fontBold(valueL, 18);
-        TaskStyleUtils.textColor(valueL, "#ffffff");
-        Label descL = new Label(label);
-        TaskStyleUtils.fontNormal(descL, 12);
-        TaskStyleUtils.textColor(descL, "#f8f9fa");
-        box.getChildren().addAll(iconL, valueL, descL);
-        return box;
-    }
-
-    private VBox createOverviewTab(StudySession session) {
-        VBox content = new VBox(20);
-        content.setPadding(new Insets(20));
-
-        VBox timeSection = new VBox(10);
-        timeSection.getStyleClass().add("modal-section");
-        Label timeTitle = new Label("Time Breakdown");
-        timeTitle.setGraphic(TaskStyleUtils.iconLabel("\u23F0", 16));
-        TaskStyleUtils.fontBold(timeTitle, 16);
-
-        GridPane grid = new GridPane();
-        grid.setHgap(20);
-        grid.setVgap(10);
-        grid.add(new Label("Start:"), 0, 0);
-        grid.add(new Label(session.getStartTime() != null
-                ? session.getStartTime().format(DateTimeFormatter.ofPattern("HH:mm:ss")) : "N/A"), 1, 0);
-        grid.add(new Label("End:"), 0, 1);
-        grid.add(new Label(session.getEndTime() != null
-                ? session.getEndTime().format(DateTimeFormatter.ofPattern("HH:mm:ss")) : "N/A"), 1, 1);
-        grid.add(new Label("Duration:"), 0, 2);
-        grid.add(new Label(session.getDurationMinutes() + " minutes"), 1, 2);
-
-        timeSection.getChildren().addAll(timeTitle, grid);
-        content.getChildren().add(timeSection);
-        return content;
-    }
-
-    private VBox createProgressTab(StudySession session) {
-        VBox content = new VBox(20);
-        content.setPadding(new Insets(20));
-
-        VBox focusSection = new VBox(15);
-        focusSection.getStyleClass().add("modal-section-warm");
-        Label focusTitle = new Label("Focus & Productivity");
-        focusTitle.setGraphic(TaskStyleUtils.iconLabel("\u25CE", 16));
-        TaskStyleUtils.fontBold(focusTitle, 16);
-
-        HBox starsBox = new HBox(2);
-        for (int i = 1; i <= 5; i++) {
-            Label star = new Label(i <= session.getFocusLevel() ? "\u2605" : "\u2606");
-            TaskStyleUtils.fontEmoji(star, 20);
-            TaskStyleUtils.textColor(star, i <= session.getFocusLevel() ? "#f39c12" : "#bdc3c7");
-            starsBox.getChildren().add(star);
-        }
-
-        ProgressBar focusBar = new ProgressBar((double) session.getFocusLevel() / 5.0);
-        focusBar.setPrefWidth(300);
-        focusBar.setStyle("-fx-accent: " + TaskStyleUtils.COLOR_WARNING + ";");
-
-        focusSection.getChildren().addAll(focusTitle, starsBox, focusBar);
-        content.getChildren().add(focusSection);
-        return content;
-    }
-
-    private VBox createNotesTab(StudySession session) {
-        VBox content = new VBox(15);
-        content.setPadding(new Insets(20));
-        Label notesTitle = new Label("Session Notes");
-        notesTitle.setGraphic(TaskStyleUtils.iconLabel("\u25AA", 18));
-        TaskStyleUtils.fontBold(notesTitle, 18);
-
-        String text = session.getSessionText();
-        TextArea notesArea = new TextArea(text != null && !text.isBlank()
-                ? text : "No notes recorded.");
-        notesArea.setEditable(false);
-        notesArea.setPrefRowCount(15);
-        notesArea.setWrapText(true);
-
-        content.getChildren().addAll(notesTitle, notesArea);
-        return content;
-    }
-
-    private VBox createPerformanceTab(StudySession session) {
-        VBox content = new VBox(20);
-        content.setPadding(new Insets(20));
-
-        VBox compSection = new VBox(15);
-        compSection.getStyleClass().add("modal-section-info");
-        Label compTitle = new Label("Performance Analysis");
-        compTitle.setGraphic(TaskStyleUtils.iconLabel("\u25AA", 16));
-        TaskStyleUtils.fontBold(compTitle, 16);
-
-        List<StudySession> recent = studyService.getRecentStudySessions(7);
-        if (recent.size() > 1) {
-            double avgDur = recent.stream().mapToInt(StudySession::getDurationMinutes).average().orElse(0);
-            double avgFocus = recent.stream().mapToInt(StudySession::getFocusLevel).average().orElse(0);
-            GridPane grid = new GridPane();
-            grid.setHgap(30);
-            grid.setVgap(10);
-            grid.add(new Label("Duration vs 7-day avg:"), 0, 0);
-            grid.add(new Label(String.format("%.0f min  %s", avgDur,
-                    session.getDurationMinutes() > avgDur ? "↑ Above" : "↓ Below")), 1, 0);
-            grid.add(new Label("Focus vs 7-day avg:"), 0, 1);
-            grid.add(new Label(String.format("%.1f  %s", avgFocus,
-                    session.getFocusLevel() > avgFocus ? "↑ Above" : "↓ Below")), 1, 1);
-            compSection.getChildren().addAll(compTitle, grid);
-        } else {
-            compSection.getChildren().addAll(compTitle,
-                    new Label("Not enough data for comparison."));
-        }
-
-        content.getChildren().add(compSection);
-        return content;
+        SessionDetailsModal.show(session, displayDateGoalsById, tasksById,
+                appNavigator, modalManager, showModal, closeModal);
     }
 
     // ──────────────────────────────────────────────
@@ -2049,15 +1791,24 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
     // ──────────────────────────────────────────────
 
     private void updateProgress() {
-        // Progress is only meaningful for today
-        if (!displayDate.equals(dateTimeService.getCurrentDate())) {
-            dailyProgressBar.setProgress(0);
-            progressLabel.setText("Progress tracking is only available for today.");
-            return;
+        int progress;
+        String suffix = "";
+        if (displayDate.equals(dateTimeService.getCurrentDate())) {
+            progress = studyService.calculateDailyProgress();
+        } else {
+            List<StudyGoal> active = displayDateAttempts.stream()
+                    .filter(goal -> !goal.isDroppedAttempt())
+                    .toList();
+            if (active.isEmpty()) {
+                progress = 0;
+                suffix = " (no goals planned)";
+            } else {
+                long achieved = active.stream().filter(StudyGoal::isAchieved).count();
+                progress = (int) Math.round((double) achieved / active.size() * 100);
+            }
         }
-        int progress = studyService.calculateDailyProgress();
         dailyProgressBar.setProgress(progress / 100.0);
-        progressLabel.setText("Daily Progress: " + progress + "%");
+        progressLabel.setText("Daily Progress: " + progress + "%" + suffix);
     }
 
     private void startSessionTimer() {
@@ -2129,7 +1880,7 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         }
     }
 
-    private boolean flushLiveSessionNotes() {
+    public boolean flushLiveSessionNotes() {
         sessionNotesAutosave.stop();
         if (!hasActiveSession() || sessionTextArea == null) {
             return true;
@@ -2145,6 +1896,30 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         } catch (Exception ex) {
             showPlannerError("Could not save live session notes: " + ex.getMessage());
             return false;
+        }
+    }
+
+    /** Stops active-session timer and autosave debounce cleanly before application exit. */
+    public void stopBackgroundTimers() {
+        stopSessionTimer();
+        sessionNotesAutosave.stop();
+    }
+
+    /** Resets active-session UI if another tab (such as Calendar) deleted the running session. */
+    public void onExternalSessionDeleted(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        if (currentSession != null && sessionId.equals(currentSession.getId())) {
+            sessionNotesAutosave.stop();
+            currentSession = null;
+            stopSessionTimer();
+            setSessionNotesText("");
+            syncSessionControls();
+            notifySessionStateChanged();
+        }
+        if (sessionsFlowPane != null) {
+            updateSessionsDisplay();
         }
     }
 
@@ -2213,34 +1988,19 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         notifySessionStateChanged();
     }
 
-    private void saveReflection() {
-        String text = reflectionArea.getText();
-        boolean deleting = text == null || text.isBlank();
+    /** Deep-link entry point from {@link AppNavigator}: switches planner to {@code date}. */
+    public void openDate(LocalDate date) {
+        if (date != null) {
+            navigateToDate(date);
+        }
+    }
 
-        studyService.saveReflectionText(displayDate, text);
-
-        String confirmation = deleting
-                ? "Reflection deleted."
-                : "Reflection saved.";
-        if (toastHost != null) {
-            toastHost.success(confirmation);
+    private void navigateToDate(LocalDate targetDate) {
+        if (!reflectionEditor.flush()) {
             return;
         }
-
-        VBox content = new VBox(15);
-        content.setPadding(new Insets(20));
-        content.getStyleClass().add("modal-content");
-        content.setMaxWidth(300);
-        content.setMaxHeight(Region.USE_PREF_SIZE);
-        Label titleL = new Label(deleting ? "Reflection Deleted" : "Reflection Saved");
-        TaskStyleUtils.fontBold(titleL, 16);
-        Button okBtn = new Button("OK");
-        okBtn.getStyleClass().add("btn-primary");
-        okBtn.setOnAction(e -> closeModal.run());
-        HBox btnRow = new HBox(okBtn);
-        btnRow.setAlignment(Pos.CENTER_RIGHT);
-        content.getChildren().addAll(titleL, new Label(confirmation), btnRow);
-        showModal.accept(content);
+        displayDate = targetDate;
+        updateDisplay();
     }
 
     // ──────────────────────────────────────────────
@@ -2248,7 +2008,10 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
     // ──────────────────────────────────────────────
 
     private void onDateChanged(LocalDate newDate) {
-        // When the real date rolls over at midnight, snap the display to today
+        // When the real date rolls over at midnight, flush any pending reflection before snapping to today.
+        if (!reflectionEditor.flush()) {
+            return;
+        }
         displayDate = newDate;
         updateDisplay();
     }
@@ -2272,18 +2035,33 @@ public class StudyPlannerPanel extends BorderPane implements RefreshablePanel {
         updateSessionsDisplay();
         updateProgress();
 
-        DailyReflection todayReflection = studyService.getDailyReflectionForDate(displayDate).orElse(null);
-        reflectionArea.setText(todayReflection != null ? todayReflection.getReflectionText() : "");
+        if (!displayDate.equals(reflectionEditor.getOpenDate()) || !reflectionEditor.isDirty()) {
+            DailyReflection todayReflection = studyService.getDailyReflectionForDate(displayDate).orElse(null);
+            reflectionEditor.loadContent(displayDate,
+                    todayReflection != null ? todayReflection.getReflectionText() : "");
+        }
     }
 
     @Override
     public boolean flushPendingChanges() {
-        return flushLiveSessionNotes();
+        boolean notesSaved = flushLiveSessionNotes();
+        boolean reflectionSaved = reflectionEditor.flush();
+        return notesSaved && reflectionSaved;
     }
 
     @Override
     public void onNewAction() {
         showAddGoalDialog(null);
+    }
+
+    @Override
+    public void saveLayoutPreferences() {
+        if (uiPreferences != null && mainSplitPane != null && !mainSplitPane.getDividers().isEmpty()) {
+            double pos = mainSplitPane.getDividers().getFirst().getPosition();
+            if (Double.isFinite(pos) && pos > 0.05 && pos < 0.95) {
+                uiPreferences.setDividerPosition(UiPreferences.DIVIDER_PLANNER, pos);
+            }
+        }
     }
 
     @Override

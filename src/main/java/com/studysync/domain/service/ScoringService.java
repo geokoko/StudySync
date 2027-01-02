@@ -117,7 +117,7 @@ public class ScoringService {
                 .filter(goal -> goal.getDate() != null)
                 .collect(Collectors.groupingBy(StudyGoal::getDate));
         Map<LocalDate, List<StudySession>> sessionsByDate = StudySession.findInDateRange(from, to).stream()
-                .filter(session -> session.getDate() != null)
+                .filter(session -> session.getDate() != null && !session.isActive())
                 .collect(Collectors.groupingBy(StudySession::getDate));
         Set<String> parentIds = Task.findParentIds();
         List<Task> completedLeafTasks = Task.findCompletedBetween(from, to).stream()
@@ -187,7 +187,9 @@ public class ScoringService {
         Set<LocalDate> offDays = OffDay.findAllDates();
         int sessionLookback = Math.max(STREAK_WINDOW_DAYS, effectiveWindow);
         LocalDate sessionFrom = today.minusDays(sessionLookback - 1L);
-        List<StudySession> recentSessions = StudySession.findInDateRange(sessionFrom, today);
+        List<StudySession> recentSessions = StudySession.findInDateRange(sessionFrom, today).stream()
+                .filter(session -> !session.isActive())
+                .toList();
         Map<LocalDate, List<StudySession>> sessionsByDate = recentSessions.stream()
                 .filter(session -> session.getDate() != null)
                 .collect(Collectors.groupingBy(StudySession::getDate, HashMap::new, Collectors.toList()));
@@ -248,7 +250,9 @@ public class ScoringService {
 
         for (int i = 0; i < STREAK_WINDOW_DAYS; i++) {
             if (!offDays.contains(date)) {
-                if (sessionsByDate.getOrDefault(date, List.of()).isEmpty()) {
+                boolean hasScoredSession = sessionsByDate.getOrDefault(date, List.of()).stream()
+                        .anyMatch(session -> !session.isActive());
+                if (!hasScoredSession) {
                     break;
                 }
                 streak++;
@@ -295,7 +299,7 @@ public class ScoringService {
         LocalDate to = dates.getLast();
 
         List<StudySession> studySessions = StudySession.findInDateRange(from, to).stream()
-                .filter(session -> dateSet.contains(session.getDate()))
+                .filter(session -> dateSet.contains(session.getDate()) && !session.isActive())
                 .toList();
         Set<String> parentIds = Task.findParentIds();
         List<Task> completedTasks = Task.findCompletedBetween(from, to).stream()

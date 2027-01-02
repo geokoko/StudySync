@@ -1402,6 +1402,8 @@ class StudyPlannerPanelTest {
             }
         } else if (root instanceof ScrollPane scroll) {
             result.addAll(nodes(scroll.getContent()));
+        } else if (root instanceof javafx.scene.control.SplitPane split) {
+            split.getItems().forEach(item -> result.addAll(nodes(item)));
         } else if (root instanceof Parent parent) {
             parent.getChildrenUnmodifiable().forEach(child -> result.addAll(nodes(child)));
         }

@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Handles OAuth 2.0 flows and stored credentials for Google Drive access.
@@ -36,6 +37,10 @@ public class GoogleCredentialManager {
     private final GoogleDriveSettings settings;
     private final NetHttpTransport httpTransport;
     private final FileDataStoreFactory dataStoreFactory;
+    private final Object authLock = new Object();
+    private LocalServerReceiver activeReceiver;
+    private Thread activeAuthThread;
+    private AtomicBoolean activeCancelToken;
 
     public GoogleCredentialManager(GoogleDriveSettings settings) {
         this.settings = Objects.requireNonNull(settings, "settings");
@@ -61,14 +66,89 @@ public class GoogleCredentialManager {
     }
 
     public Credential authorizeInteractively() throws IOException {
+        return authorizeInteractively(new AtomicBoolean(false));
+    }
+
+    /**
+     * Authorizes interactively with a per-attempt {@code cancelToken}.
+     *
+     * <p>Checks cancellation atomically before starting the local callback receiver, converts
+     * {@link NullPointerException} raised by {@link AuthorizationCodeInstalledApp} when the
+     * receiver stops with a null code into clean cancellation, and clears stored credentials
+     * if a late cancel arrives after Google's client persisted a token.</p>
+     */
+    public Credential authorizeInteractively(AtomicBoolean cancelToken) throws IOException {
+        AtomicBoolean cancelled = cancelToken != null ? cancelToken : new AtomicBoolean(false);
         GoogleAuthorizationCodeFlow flow = buildFlow();
         LocalServerReceiver receiver = new LocalServerReceiver.Builder()
             .setPort(settings.redirectPort())
             .build();
+        synchronized (authLock) {
+            if (cancelled.get()) {
+                throw new IOException("Google sign-in cancelled");
+            }
+            activeCancelToken = cancelled;
+            activeAuthThread = Thread.currentThread();
+            activeReceiver = receiver;
+        }
         try {
-            return new AuthorizationCodeInstalledApp(flow, receiver).authorize("user");
+            Credential credential = new AuthorizationCodeInstalledApp(flow, receiver).authorize("user");
+            if (cancelled.get()) {
+                clearStoredCredentials();
+                throw new IOException("Google sign-in cancelled");
+            }
+            return credential;
+        } catch (NullPointerException npe) {
+            if (cancelled.get()) {
+                clearStoredCredentials();
+                throw new IOException("Google sign-in cancelled", npe);
+            }
+            throw npe;
         } finally {
-            receiver.stop();
+            synchronized (authLock) {
+                if (activeReceiver == receiver) {
+                    activeReceiver = null;
+                    activeAuthThread = null;
+                    activeCancelToken = null;
+                }
+            }
+            Thread.interrupted(); // clear interrupt status before returning worker thread
+            try {
+                receiver.stop();
+            } catch (IOException ignored) {
+                // receiver may already be stopped by cancelInteractiveAuthorization()
+            }
+        }
+    }
+
+    /** Stops an in-flight local OAuth callback server and interrupts the waiting thread. */
+    public void cancelInteractiveAuthorization() {
+        cancelInteractiveAuthorization(null);
+    }
+
+    /** Cancels the specified or active interactive OAuth attempt safely from any thread. */
+    public void cancelInteractiveAuthorization(AtomicBoolean cancelToken) {
+        LocalServerReceiver receiver;
+        Thread authThread;
+        synchronized (authLock) {
+            if (cancelToken != null) {
+                cancelToken.set(true);
+            }
+            if (activeCancelToken != null && (cancelToken == null || activeCancelToken == cancelToken)) {
+                activeCancelToken.set(true);
+            }
+            receiver = (cancelToken == null || activeCancelToken == cancelToken) ? activeReceiver : null;
+            authThread = (cancelToken == null || activeCancelToken == cancelToken) ? activeAuthThread : null;
+        }
+        if (receiver != null) {
+            try {
+                receiver.stop();
+            } catch (IOException e) {
+                logger.debug("Ignoring error while stopping OAuth callback receiver: {}", e.getMessage());
+            }
+        }
+        if (authThread != null) {
+            authThread.interrupt();
         }
     }
 

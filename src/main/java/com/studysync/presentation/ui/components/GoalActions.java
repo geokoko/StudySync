@@ -17,6 +17,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.MenuButton;
 import javafx.scene.control.MenuItem;
 import javafx.scene.control.RadioButton;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.ToggleGroup;
 import javafx.scene.layout.HBox;
@@ -194,7 +195,12 @@ final class GoalActions {
         card.getChildren().add(buttons);
 
         Node initialFocus = action == Action.DROP ? reason : (plansAttempt ? date : applyBtn);
-        modalManager.show(card, initialFocus, modalManager::closeTop, false);
+        ScrollPane wrapper = new ScrollPane(card);
+        wrapper.setFitToWidth(true);
+        wrapper.getStyleClass().add("transparent-bg");
+        wrapper.setMaxWidth(460);
+        wrapper.setMaxHeight(600);
+        modalManager.show(wrapper, initialFocus, modalManager::closeTop, false);
     }
 
     /** Package-visible so the same real dialog can be exercised without opening a user database. */

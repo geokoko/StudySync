@@ -6,6 +6,7 @@ import com.studysync.domain.entity.StudySession;
 import com.studysync.domain.valueobject.TaskStatus;
 import javafx.geometry.Insets;
 import javafx.scene.control.CheckBox;
+import javafx.scene.control.DatePicker;
 import javafx.scene.control.Label;
 import javafx.scene.control.Labeled;
 import javafx.scene.control.TextArea;
@@ -417,6 +418,20 @@ public final class TaskStyleUtils {
         }
         long done = criteria.stream().filter(StudyGoal.Criterion::done).count();
         return " \u00B7 " + done + "/" + criteria.size();
+    }
+
+    /**
+     * Commits manually typed text from a {@link DatePicker}'s editor into its value without
+     * clobbering an initial programmatic value when the control has not yet attached a skin
+     * (e.g. off-scene unit tests where the editor text is still blank).
+     */
+    public static void commitDatePicker(DatePicker picker) {
+        if (picker == null) {
+            return;
+        }
+        if (picker.getSkin() != null || !picker.getEditor().getText().isBlank()) {
+            picker.commitValue();
+        }
     }
 
     /** Label text for the goal checklist field, shared by every goal form. */

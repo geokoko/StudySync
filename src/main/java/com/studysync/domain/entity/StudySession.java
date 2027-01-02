@@ -481,6 +481,17 @@ public class StudySession {
      * @return points earned, never negative
      */
     public static int calculatePoints(int durationMinutes, int focusLevel, boolean completed) {
+        return calculatePoints(durationMinutes, focusLevel, completed, false);
+    }
+
+    /**
+     * Same formula as {@link #calculatePoints(int, int, boolean)}, returning {@code 0} while a
+     * session is still active/running so in-progress work never earns partial points before ending.
+     */
+    public static int calculatePoints(int durationMinutes, int focusLevel, boolean completed, boolean active) {
+        if (active) {
+            return 0;
+        }
         int base = Math.min(Math.max(durationMinutes, 0), MAX_SCORED_MINUTES) / 2;
 
         // Percentages, not doubles, so the SQL migration can mirror this exactly.
@@ -496,7 +507,7 @@ public class StudySession {
     }
 
     public void calculateAndSetPoints() {
-        this.pointsEarned = calculatePoints(this.durationMinutes, this.focusLevel, this.completed);
+        this.pointsEarned = calculatePoints(this.durationMinutes, this.focusLevel, this.completed, this.isActive);
     }
 
     public void updateFocusLevel(int newFocusLevel) {

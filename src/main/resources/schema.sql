@@ -394,16 +394,19 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS resume_on DATE;
 -- (a floating-point version would round differently in edge cases).
 UPDATE study_sessions
 SET points_earned =
-    (LEAST(GREATEST(COALESCE(duration_minutes, 0), 0), 240) / 2
-        * CASE COALESCE(focus_level, 3)
-              WHEN 1 THEN 40
-              WHEN 2 THEN 70
-              WHEN 4 THEN 120
-              WHEN 5 THEN 140
-              ELSE 100
-          END
-        + 50) / 100
-    + CASE WHEN completed THEN 10 ELSE 0 END;
+    CASE WHEN COALESCE(is_active, FALSE) THEN 0
+    ELSE
+        (LEAST(GREATEST(COALESCE(duration_minutes, 0), 0), 240) / 2
+            * CASE COALESCE(focus_level, 3)
+                  WHEN 1 THEN 40
+                  WHEN 2 THEN 70
+                  WHEN 4 THEN 120
+                  WHEN 5 THEN 140
+                  ELSE 100
+              END
+            + 50) / 100
+        + CASE WHEN completed THEN 10 ELSE 0 END
+    END;
 
 CREATE INDEX IF NOT EXISTS idx_tasks_completed_at ON tasks(completed_at);
 

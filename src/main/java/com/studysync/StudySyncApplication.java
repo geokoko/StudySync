@@ -157,10 +157,41 @@ public class StudySyncApplication {
     }
 
     static Path lockFileForDatabase(Path locksDir, Path databasePath) {
-        Path resolved = (databasePath != null ? databasePath : Path.of("data", "studysync.mv.db"))
+        Path raw = (databasePath != null ? databasePath : Path.of("data", "studysync.mv.db"))
                 .toAbsolutePath().normalize();
+        Path resolved = canonicalizePath(raw);
         String hash = sha256Hex(resolved.toString());
         return locksDir.resolve(hash + ".lock");
+    }
+
+    /**
+     * Resolves filesystem symlinks via {@link Path#toRealPath} even when the database file
+     * itself does not exist yet (resolving the nearest existing ancestor and re-appending
+     * remaining path segments).
+     */
+    private static Path canonicalizePath(Path path) {
+        try {
+            if (Files.exists(path)) {
+                return path.toRealPath();
+            }
+            Path existing = path.getParent();
+            java.util.Deque<Path> trailing = new java.util.ArrayDeque<>();
+            trailing.addFirst(path.getFileName());
+            while (existing != null && !Files.exists(existing)) {
+                trailing.addFirst(existing.getFileName());
+                existing = existing.getParent();
+            }
+            if (existing == null) {
+                return path;
+            }
+            Path real = existing.toRealPath();
+            for (Path part : trailing) {
+                real = real.resolve(part);
+            }
+            return real;
+        } catch (IOException e) {
+            return path;
+        }
     }
 
     private static String sha256Hex(String value) {

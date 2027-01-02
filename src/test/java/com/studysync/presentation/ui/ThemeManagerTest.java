@@ -12,11 +12,14 @@ import javafx.scene.chart.NumberAxis;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.ContextMenu;
 import javafx.scene.control.DatePicker;
+import javafx.scene.control.DialogPane;
 import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.scene.control.MenuButton;
+import javafx.scene.control.MenuItem;
 import javafx.scene.control.ProgressBar;
 import javafx.scene.control.RadioButton;
 import javafx.scene.control.ScrollPane;
@@ -28,6 +31,7 @@ import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TitledPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -127,6 +131,62 @@ class ThemeManagerTest {
             assertEquals(UiPreferences.ThemeMode.SYSTEM, themeManager.cycleThemeMode());
             assertFalse(themeManager.isDark());
             assertTrue(mainRoot.getStyleClass().contains(ThemeManager.CLASS_LIGHT));
+        });
+    }
+
+    @Test
+    void darkThemeStylesheetPropagatesToPopupsLiveDialogPanesAndColoredMenuButtons(@TempDir Path tempDir) throws Exception {
+        UiPreferences prefs = new UiPreferences(tempDir.resolve("ui.properties"));
+        SimpleObjectProperty<ColorScheme> osScheme = new SimpleObjectProperty<>(ColorScheme.LIGHT);
+
+        onFx(() -> {
+            ThemeManager themeManager = new ThemeManager(prefs, osScheme);
+            MenuButton tableBtn = new MenuButton("Table");
+            tableBtn.getStyleClass().add("btn-primary");
+            tableBtn.getItems().add(new MenuItem("2 columns"));
+
+            VBox root = new VBox(tableBtn);
+            Scene scene = new Scene(root, 400, 300);
+            DialogPane dialogPane = new DialogPane();
+            dialogPane.setContent(new Label("Dialog text"));
+
+            themeManager.registerScene(scene);
+            themeManager.styleDialogPane(dialogPane);
+
+            assertTrue(scene.getStylesheets().stream().anyMatch(s -> s.endsWith("/styles.css")));
+            assertFalse(scene.getStylesheets().stream().anyMatch(s -> s.endsWith("/theme-dark.css")));
+            assertTrue(dialogPane.getStyleClass().contains(ThemeManager.CLASS_LIGHT));
+
+            // Switch to DARK live: both registered scene AND already-styled DialogPane gain theme-dark.css
+            themeManager.setThemeMode(UiPreferences.ThemeMode.DARK);
+            assertTrue(scene.getStylesheets().stream().anyMatch(s -> s.endsWith("/theme-dark.css")),
+                    "Dark mode must attach theme-dark.css so PopupWindow .root nodes inherit dark tokens");
+            assertTrue(dialogPane.getStylesheets().stream().anyMatch(s -> s.endsWith("/theme-dark.css")));
+            assertTrue(dialogPane.getStyleClass().contains(ThemeManager.CLASS_DARK));
+
+            // Simulate a JavaFX PopupWindow root (.root WITHOUT .theme-dark) inheriting scene stylesheets
+            VBox popupRoot = new VBox();
+            Label popupLabel = new Label("Menu item");
+            popupRoot.getChildren().add(popupLabel);
+            Scene popupScene = new Scene(popupRoot, 200, 100);
+            popupScene.getStylesheets().setAll(scene.getStylesheets());
+            popupRoot.applyCss();
+            Color popupTextFill = (Color) popupLabel.getTextFill();
+            assertTrue(popupTextFill.getBrightness() > 0.7,
+                    "PopupWindow label in Dark Mode must resolve light text, got " + popupTextFill);
+
+            // Switch back to LIGHT: theme-dark.css removed from scene and DialogPane; MenuButton .btn-primary stays white
+            themeManager.setThemeMode(UiPreferences.ThemeMode.LIGHT);
+            assertFalse(scene.getStylesheets().stream().anyMatch(s -> s.endsWith("/theme-dark.css")));
+            assertFalse(dialogPane.getStylesheets().stream().anyMatch(s -> s.endsWith("/theme-dark.css")));
+            assertTrue(dialogPane.getStyleClass().contains(ThemeManager.CLASS_LIGHT));
+
+            root.applyCss();
+            root.layout();
+            Label menuBtnLabel = (Label) tableBtn.lookup(".label");
+            assertNotNull(menuBtnLabel);
+            assertEquals(Color.WHITE, menuBtnLabel.getTextFill(),
+                    "Colored MenuButton (.btn-primary) label must render white text in Light Mode");
         });
     }
 

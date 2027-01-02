@@ -141,9 +141,9 @@ public class UiPreferences {
     }
 
     public synchronized WindowBounds getWindowBounds(double defaultWidth, double defaultHeight) {
-        double width = parseBoundedDouble(properties.getProperty(KEY_WINDOW_WIDTH), 600, 10000)
+        double width = parseBoundedDouble(properties.getProperty(KEY_WINDOW_WIDTH), 900, 10000)
                 .orElse(defaultWidth);
-        double height = parseBoundedDouble(properties.getProperty(KEY_WINDOW_HEIGHT), 400, 10000)
+        double height = parseBoundedDouble(properties.getProperty(KEY_WINDOW_HEIGHT), 600, 10000)
                 .orElse(defaultHeight);
         OptionalDouble x = parseFiniteDouble(properties.getProperty(KEY_WINDOW_X));
         OptionalDouble y = parseFiniteDouble(properties.getProperty(KEY_WINDOW_Y));
@@ -157,10 +157,10 @@ public class UiPreferences {
     }
 
     public synchronized void setWindowBounds(double width, double height, Double x, Double y, boolean maximized) {
-        if (Double.isFinite(width) && width >= 600) {
+        if (Double.isFinite(width) && width >= 900) {
             properties.setProperty(KEY_WINDOW_WIDTH, formatDouble(width));
         }
-        if (Double.isFinite(height) && height >= 400) {
+        if (Double.isFinite(height) && height >= 600) {
             properties.setProperty(KEY_WINDOW_HEIGHT, formatDouble(height));
         }
         if (x != null && y != null && Double.isFinite(x) && Double.isFinite(y)) {
@@ -249,12 +249,13 @@ public class UiPreferences {
         if (!persistToDisk || filePath == null) {
             return;
         }
+        Path temp = null;
         try {
             Path parent = filePath.getParent();
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            Path temp = Files.createTempFile(parent != null ? parent : Path.of("."), "ui-", ".properties.tmp");
+            temp = Files.createTempFile(parent != null ? parent : Path.of("."), "ui-", ".properties.tmp");
             try (OutputStream out = Files.newOutputStream(temp)) {
                 properties.store(out, "StudySync per-machine UI preferences");
             }
@@ -263,8 +264,17 @@ public class UiPreferences {
             } catch (IOException atomicUnsupported) {
                 Files.move(temp, filePath, StandardCopyOption.REPLACE_EXISTING);
             }
+            temp = null;
         } catch (IOException ex) {
             logger.warn("Unable to save UI preferences to {}: {}", filePath, ex.getMessage());
+        } finally {
+            if (temp != null) {
+                try {
+                    Files.deleteIfExists(temp);
+                } catch (IOException cleanupEx) {
+                    logger.debug("Unable to delete temporary UI preferences file {}: {}", temp, cleanupEx.getMessage());
+                }
+            }
         }
     }
 
